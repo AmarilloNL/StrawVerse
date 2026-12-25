@@ -11,7 +11,7 @@ defaults:
 
 jobs:
   ios:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -66,16 +66,19 @@ jobs:
       - name: Pick a Simulator
         id: sim
         run: |
-          # Newest iOS runtime, first iPhone in it
+          # Newest iOS runtime the active Xcode's SDK can build for, first iPhone in it
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
           xcrun simctl list devices available -j | python3 -c '
           import json, sys
+          sdk = [int(x) for x in sys.argv[1].split(".")]
           devices = json.load(sys.stdin)["devices"]
-          runtimes = [r for r in devices if "SimRuntime.iOS-" in r and devices[r]]
-          runtime = max(runtimes, key=lambda r: [int(x) for x in r.split("iOS-")[1].split("-")])
+          version = lambda r: [int(x) for x in r.split("iOS-")[1].split("-")]
+          runtimes = [r for r in devices if "SimRuntime.iOS-" in r and devices[r] and version(r) <= sdk]
+          runtime = max(runtimes, key=version)
           phone = next(d for d in devices[runtime] if d["name"].startswith("iPhone"))
           print("udid=" + phone["udid"])
           print("name=" + phone["name"] + " (" + runtime.split(".")[-1] + ")")
-          ' >> "$GITHUB_OUTPUT"
+          ' "$sdk" >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
       - name: Build for the Simulator
