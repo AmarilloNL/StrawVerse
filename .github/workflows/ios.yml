@@ -102,6 +102,17 @@ jobs:
             || { tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild.log"; exit 1; }
           tail -n 5 "$GITHUB_WORKSPACE/logs/xcodebuild.log"
 
+      # AppTests is a standalone bundle (no host app): Bridge.swift is compiled into it.
+      - name: Unit tests (AppTests)
+        working-directory: capacitor/ios/App
+        run: |
+          xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug \
+            -destination "id=${{ steps.sim.outputs.udid }},arch=$(uname -m)" -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO test > "$GITHUB_WORKSPACE/logs/xcodebuild-test.log" 2>&1 \
+            && status=0 || status=$?
+          grep -E "Test Case|Executed|error:|\*\* TEST" "$GITHUB_WORKSPACE/logs/xcodebuild-test.log" || tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-test.log"
+          exit $status
+
       - name: Run in the Simulator
         env:
           UDID: ${{ steps.sim.outputs.udid }}
@@ -120,6 +131,8 @@ jobs:
           xcrun simctl io "$UDID" screenshot screenshots/start.png
           echo "--- app stdout/stderr"
           cat logs/app-stdout.log logs/app-stderr.log
+          echo "--- bridge listener (must be 127.0.0.1 only)"
+          lsof -nP -a -c '/^App$/' -iTCP -sTCP:LISTEN || true
           echo "--- app process"
           xcrun simctl spawn "$UDID" launchctl list \
             | awk -v id="$bundle_id" 'index($3, id) && $1 ~ /^[0-9]+$/ { print; found = 1 } END { exit !found }' \

@@ -2,7 +2,8 @@ import Capacitor
 import Foundation
 
 /// The `CapacitorNodeJS` plugin www/loader.js talks to: starts the bundled backend
-/// (public/nodejs/main.bundle.js) and sends `boot-error` when Node can't start or exits.
+/// (public/nodejs/main.bundle.js), forwards its `server-ready`/`boot-error` from the Bridge,
+/// and sends `boot-error` when Node can't start or exits.
 @objc(CapacitorNodeJSPlugin)
 public class CapacitorNodeJSPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "CapacitorNodeJSPlugin"
@@ -10,6 +11,10 @@ public class CapacitorNodeJSPlugin: CAPPlugin, CAPBridgedPlugin {
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "whenReady", returnType: CAPPluginReturnPromise)
     ]
+
+    /// Node can't restart in-process, so a reloaded loader page gets this again from whenReady().
+    /// Only touched on Capacitor's plugin-call queue.
+    private var lastBootError: String?
 
     override public func load() {
         guard let script = Bundle.main.path(forResource: "main.bundle", ofType: "js", inDirectory: "public/nodejs") else {
@@ -26,13 +31,35 @@ public class CapacitorNodeJSPlugin: CAPPlugin, CAPBridgedPlugin {
             emit("boot-error", ["message": "Can't create the data folder: \(error.localizedDescription)"])
             return
         }
-        NodeRunner.shared.start(scriptPath: script, env: ["STRAWVERSE_DATA_DIR": dataDir.path]) { [weak self] code in
+        for event in ["server-ready", "boot-error"] {
+            Bridge.shared.on(event) { [weak self] payload in
+                self?.emit(event, payload as? [String: Any] ?? [:])
+            }
+        }
+        let link: (port: UInt16, secret: String)
+        do {
+            link = try Bridge.shared.start()
+        } catch {
+            emit("boot-error", ["message": "Can't start the Node bridge: \(error.localizedDescription)"])
+            return
+        }
+        let env = [
+            "STRAWVERSE_DATA_DIR": dataDir.path,
+            "STRAWVERSE_BRIDGE_PORT": String(link.port),
+            "STRAWVERSE_BRIDGE_SECRET": link.secret,
+        ]
+        NodeRunner.shared.start(scriptPath: script, env: env) { [weak self] code in
             self?.emit("boot-error", ["message": "Node exited with code \(code)"])
         }
     }
 
+    /// Resolves when Node's thread runs (not when the backend has loaded: that is `server-ready`).
+    /// After a boot failure it sends the `boot-error` again, since loader.js shows only that event.
     @objc func whenReady(_ call: CAPPluginCall) {
-        if NodeRunner.shared.isRunning {
+        if let message = lastBootError {
+            notifyListeners("boot-error", data: ["args": [["message": message]]], retainUntilConsumed: true)
+            call.reject(message)
+        } else if NodeRunner.shared.isRunning {
             call.resolve()
         } else {
             call.reject("Node is not running")
@@ -40,8 +67,15 @@ public class CapacitorNodeJSPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     /// Sends an event shaped like capacitor-nodejs's (`{args: [payload]}`), kept until a listener takes it.
+    /// Callable from any thread: it runs on the queue Capacitor uses for addListener and plugin calls.
     func emit(_ event: String, _ payload: [String: Any]) {
-        notifyListeners(event, data: ["args": [payload]], retainUntilConsumed: true)
+        guard let queue = (bridge as? CapacitorBridge)?.dispatchQueue else { return }
+        queue.async { [self] in
+            if event == "boot-error" {
+                lastBootError = payload["message"] as? String ?? "Unknown engine error"
+            }
+            notifyListeners(event, data: ["args": [payload]], retainUntilConsumed: true)
+        }
     }
 }
 

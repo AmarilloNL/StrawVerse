@@ -70,7 +70,10 @@ const passArgs = process.argv.slice(2);
 for (const script of steps) {
   const scriptPath = path.join(__dirname, script);
   console.log(`\n▶ Running ${script}...\n`);
-  const extraArgs = script === "fetch-ffmpeg.mjs" ? passArgs : [];
+  const extraArgs =
+    script === "fetch-ffmpeg.mjs" || script === "bundle-backend.mjs"
+      ? passArgs
+      : [];
   execFileSync("node", [scriptPath, ...extraArgs], {
     cwd: path.resolve(__dirname, ".."),
     stdio: "inherit",

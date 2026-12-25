@@ -17,7 +17,10 @@ try {
     "--minify",
     "--platform=node",
     "--target=node18",
-    "--external:bridge",
+    // Android gets `bridge` from capacitor-nodejs at run time; iOS bundles the loopback shim.
+    process.argv.includes("--ios")
+      ? "--alias:bridge=../nodejs-ios/bridge.js"
+      : "--external:bridge",
     "--outfile=main.bundle.js",
   ].join(" ");
 
