@@ -11,7 +11,8 @@ defaults:
 
 jobs:
   ios:
-    runs-on: macos-26
+    # arm64 macOS runners rarely get picked up; the nodejs-mobile Simulator slice also has x86_64
+    runs-on: macos-26-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
