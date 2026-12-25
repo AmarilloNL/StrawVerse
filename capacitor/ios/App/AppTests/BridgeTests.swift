@@ -68,8 +68,8 @@ final class BridgeTests: XCTestCase {
     }
 }
 
-/// Minimal newline-delimited JSON client over NWConnection.
-private final class LineClient {
+/// Minimal newline-delimited JSON client over NWConnection (also used by DatabaseBridgeTests).
+final class LineClient {
     private let connection: NWConnection
     private var buffer = Data()
     private var closed = false

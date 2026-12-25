@@ -22,6 +22,9 @@
 		5A1E0000000000000000000A /* Bridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E00000000000000000009 /* Bridge.swift */; };
 		5A1E0000000000000000000B /* Bridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E00000000000000000009 /* Bridge.swift */; };
 		5A1E0000000000000000000D /* BridgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E0000000000000000000C /* BridgeTests.swift */; };
+		5A1E00000000000000000017 /* DatabaseBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E00000000000000000016 /* DatabaseBridge.swift */; };
+		5A1E00000000000000000018 /* DatabaseBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E00000000000000000016 /* DatabaseBridge.swift */; };
+		5A1E0000000000000000001A /* DatabaseBridgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E00000000000000000019 /* DatabaseBridgeTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -56,6 +59,8 @@
 		5A1E00000000000000000005 /* NodeMobile.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = NodeMobile.xcframework; sourceTree = "<group>"; };
 		5A1E00000000000000000009 /* Bridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Bridge.swift; sourceTree = "<group>"; };
 		5A1E0000000000000000000C /* BridgeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeTests.swift; sourceTree = "<group>"; };
+		5A1E00000000000000000016 /* DatabaseBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseBridge.swift; sourceTree = "<group>"; };
+		5A1E00000000000000000019 /* DatabaseBridgeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseBridgeTests.swift; sourceTree = "<group>"; };
 		5A1E0000000000000000000E /* AppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -116,6 +121,7 @@
 				5A1E00000000000000000001 /* NodeRunner.swift */,
 				5A1E00000000000000000003 /* NodeJSPlugin.swift */,
 				5A1E00000000000000000009 /* Bridge.swift */,
+				5A1E00000000000000000016 /* DatabaseBridge.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
 				504EC3101FED79650016851F /* LaunchScreen.storyboard */,
@@ -139,6 +145,7 @@
 			isa = PBXGroup;
 			children = (
 				5A1E0000000000000000000C /* BridgeTests.swift */,
+				5A1E00000000000000000019 /* DatabaseBridgeTests.swift */,
 			);
 			path = AppTests;
 			sourceTree = "<group>";
@@ -280,6 +287,7 @@
 				5A1E00000000000000000002 /* NodeRunner.swift in Sources */,
 				5A1E00000000000000000004 /* NodeJSPlugin.swift in Sources */,
 				5A1E0000000000000000000A /* Bridge.swift in Sources */,
+				5A1E00000000000000000017 /* DatabaseBridge.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -289,6 +297,8 @@
 			files = (
 				5A1E0000000000000000000B /* Bridge.swift in Sources */,
 				5A1E0000000000000000000D /* BridgeTests.swift in Sources */,
+				5A1E00000000000000000018 /* DatabaseBridge.swift in Sources */,
+				5A1E0000000000000000001A /* DatabaseBridgeTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
