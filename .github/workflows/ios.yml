@@ -63,6 +63,31 @@ jobs:
       - name: Build GUI, bundle backend, cap sync ios
         run: npm run sync:ios --prefix capacitor
 
+      # Not committed (55 MB): the project embeds capacitor/ios/App/NodeMobile.xcframework from here.
+      - name: Fetch nodejs-mobile
+        env:
+          ZIP_URL: https://github.com/nodejs-mobile/nodejs-mobile/releases/download/v18.20.4/nodejs-mobile-v18.20.4-ios.zip
+          ZIP_SHA256: 8c5ca3a0d1e38de7f182a5642593e82593b820efd375a14b3ecafc4bcfee620e
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/nodejs-mobile.zip" "$ZIP_URL"
+          echo "$ZIP_SHA256  $RUNNER_TEMP/nodejs-mobile.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/nodejs-mobile.zip" 'NodeMobile.xcframework/*' -d capacitor/ios/App
+
+      # Temporary: this run replaces the backend with a probe of the Node runtime.
+      - name: Node probe
+        run: |
+          cat > capacitor/ios/App/App/public/nodejs/main.bundle.js <<'EOF'
+          const fs = require("fs");
+          const path = require("path");
+          console.log("probe: process.version " + process.version);
+          console.log("probe: process.platform " + process.platform);
+          console.log("probe: typeof WebAssembly " + typeof WebAssembly);
+          const marker = path.join(process.env.STRAWVERSE_DATA_DIR, "probe-marker.txt");
+          fs.writeFileSync(marker, "written by Node " + process.version + "\n");
+          console.log("probe: wrote " + marker);
+          setTimeout(() => console.log("probe: timer fired"), 1000);
+          EOF
+
       - name: Pick a Simulator
         id: sim
         run: |
@@ -86,7 +111,7 @@ jobs:
         run: |
           mkdir -p "$GITHUB_WORKSPACE/logs"
           xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug \
-            -destination "id=${{ steps.sim.outputs.udid }},arch=arm64" -derivedDataPath build \
+            -destination "id=${{ steps.sim.outputs.udid }},arch=$(uname -m)" -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO build > "$GITHUB_WORKSPACE/logs/xcodebuild.log" 2>&1 \
             || { tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild.log"; exit 1; }
           tail -n 5 "$GITHUB_WORKSPACE/logs/xcodebuild.log"
@@ -107,10 +132,35 @@ jobs:
             "$UDID" "$bundle_id"
           sleep 20
           xcrun simctl io "$UDID" screenshot screenshots/start.png
-          xcrun simctl spawn "$UDID" log show --last 5m --style compact \
-            --predicate 'process == "App"' > logs/app-oslog.log
           echo "--- app stdout/stderr"
           cat logs/app-stdout.log logs/app-stderr.log
+          echo "--- app process"
+          xcrun simctl spawn "$UDID" launchctl list \
+            | awk -v id="$bundle_id" 'index($3, id) && $1 ~ /^[0-9]+$/ { print; found = 1 } END { exit !found }' \
+            || { echo "::error::The app is no longer running"; exit 1; }
+
+      # Temporary: evidence of the probe run.
+      - name: Probe results
+        if: always() && steps.sim.outcome == 'success'
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          grep '^probe:' logs/app-stdout.log || echo "no probe lines in stdout"
+          data=$(xcrun simctl get_app_container "$UDID" app.strawverse.ios data)
+          ls -la "$data/Library/Application Support/StrawVerse"
+          cat "$data/Library/Application Support/StrawVerse/probe-marker.txt"
+
+      # Separate from the launch step so the log survives a failed launch.
+      - name: Collect the system log
+        if: always() && steps.sim.outcome == 'success'
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          mkdir -p logs
+          xcrun simctl spawn "$UDID" log show --last 10m --style compact \
+            --predicate 'process == "App"' > logs/app-oslog.log || true
+          cp ~/Library/Logs/DiagnosticReports/App-*.ips logs/ 2>/dev/null || true
+          grep -iE 'node|crash|fatal' logs/app-oslog.log | tail -n 50 || true
 
       - name: Upload logs
         if: always()
