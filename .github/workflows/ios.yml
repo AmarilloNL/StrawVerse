@@ -93,6 +93,7 @@ jobs:
           cat "$GITHUB_OUTPUT"
 
       - name: Build for the Simulator
+        id: build
         working-directory: capacitor/ios/App
         run: |
           mkdir -p "$GITHUB_WORKSPACE/logs"
@@ -113,7 +114,9 @@ jobs:
           grep -E "Test Case|Executed|error:|\*\* TEST" "$GITHUB_WORKSPACE/logs/xcodebuild-test.log" || tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-test.log"
           exit $status
 
+      # Runs even when the unit tests failed, so their failure doesn't hide the app's own log.
       - name: Run in the Simulator
+        if: always() && steps.build.outcome == 'success'
         env:
           UDID: ${{ steps.sim.outputs.udid }}
           # Passed to the app: unbuffered stdout, so its log is complete while it still runs

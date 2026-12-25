@@ -43,7 +43,6 @@ final class Bridge {
 
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
-        parameters.acceptLocalOnly = true
         let listener = try NWListener(using: parameters)
         listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
 
@@ -87,6 +86,7 @@ final class Bridge {
     }
 
     private func accept(_ connection: NWConnection) {
+        print("[bridge] incoming connection")
         if authenticated { return reject(connection, "a client already connected") }
         connection.start(queue: queue)
         read(connection, buffer: Data())
@@ -106,6 +106,7 @@ final class Bridge {
             }
             let limit = connection === self.client ? Self.maxLineBytes : Self.maxHelloBytes
             if buffer.count > limit { return self.reject(connection, "line too long") }
+            if let error { print("[bridge] connection error: \(error)") }
             if isComplete || error != nil { return self.closed(connection) }
             self.read(connection, buffer: buffer)
         }
