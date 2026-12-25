@@ -83,7 +83,7 @@ jobs:
         run: |
           mkdir -p "$GITHUB_WORKSPACE/logs"
           xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug \
-            -destination "id=${{ steps.sim.outputs.udid }}" -derivedDataPath build \
+            -destination "id=${{ steps.sim.outputs.udid }},arch=arm64" -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO build > "$GITHUB_WORKSPACE/logs/xcodebuild.log" 2>&1 \
             || { tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild.log"; exit 1; }
           tail -n 5 "$GITHUB_WORKSPACE/logs/xcodebuild.log"
@@ -91,6 +91,8 @@ jobs:
       - name: Run in the Simulator
         env:
           UDID: ${{ steps.sim.outputs.udid }}
+          # Passed to the app: unbuffered stdout, so its log is complete while it still runs
+          SIMCTL_CHILD_NSUnbufferedIO: "YES"
         run: |
           app=capacitor/ios/App/build/Build/Products/Debug-iphonesimulator/App.app
           bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")
