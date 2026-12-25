@@ -74,21 +74,6 @@ jobs:
           echo "$ZIP_SHA256  $RUNNER_TEMP/nodejs-mobile.zip" | shasum -a 256 -c -
           unzip -q "$RUNNER_TEMP/nodejs-mobile.zip" 'NodeMobile.xcframework/*' -d capacitor/ios/App
 
-      # Temporary: this run replaces the backend with a probe of the Node runtime.
-      - name: Node probe
-        run: |
-          cat > capacitor/ios/App/App/public/nodejs/main.bundle.js <<'EOF'
-          const fs = require("fs");
-          const path = require("path");
-          console.log("probe: process.version " + process.version);
-          console.log("probe: process.platform " + process.platform);
-          console.log("probe: typeof WebAssembly " + typeof WebAssembly);
-          const marker = path.join(process.env.STRAWVERSE_DATA_DIR, "probe-marker.txt");
-          fs.writeFileSync(marker, "written by Node " + process.version + "\n");
-          console.log("probe: wrote " + marker);
-          setTimeout(() => console.log("probe: timer fired"), 1000);
-          EOF
-
       - name: Pick a Simulator
         id: sim
         run: |
@@ -139,17 +124,6 @@ jobs:
           xcrun simctl spawn "$UDID" launchctl list \
             | awk -v id="$bundle_id" 'index($3, id) && $1 ~ /^[0-9]+$/ { print; found = 1 } END { exit !found }' \
             || { echo "::error::The app is no longer running"; exit 1; }
-
-      # Temporary: evidence of the probe run.
-      - name: Probe results
-        if: always() && steps.sim.outcome == 'success'
-        env:
-          UDID: ${{ steps.sim.outputs.udid }}
-        run: |
-          grep '^probe:' logs/app-stdout.log || echo "no probe lines in stdout"
-          data=$(xcrun simctl get_app_container "$UDID" app.strawverse.ios data)
-          ls -la "$data/Library/Application Support/StrawVerse"
-          cat "$data/Library/Application Support/StrawVerse/probe-marker.txt"
 
       # Separate from the launch step so the log survives a failed launch.
       - name: Collect the system log
