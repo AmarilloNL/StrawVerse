@@ -23,11 +23,20 @@ final class Bridge {
     private var authenticated = false
     private let handlersLock = NSLock()
     private var handlers: [String: (Any?) -> Void] = [:]
+    private var prefixHandlers: [String: (String, Any?) -> Void] = [:]
 
     /// Calls `handler` with the payload of each `event` line from Node. One handler per event.
     func on(_ event: String, _ handler: @escaping (Any?) -> Void) {
         handlersLock.lock()
         handlers[event] = handler
+        handlersLock.unlock()
+    }
+
+    /// Calls `handler` with the name and payload of each event that starts with `prefix` and has no
+    /// `on` handler, like Android's `db-*` intercept. One handler per prefix.
+    func on(prefix: String, _ handler: @escaping (String, Any?) -> Void) {
+        handlersLock.lock()
+        prefixHandlers[prefix] = handler
         handlersLock.unlock()
     }
 
@@ -105,7 +114,10 @@ final class Bridge {
                 guard self.handle(line, from: connection) else { return }
             }
             let limit = connection === self.client ? Self.maxLineBytes : Self.maxHelloBytes
-            if buffer.count > limit { return self.reject(connection, "line too long") }
+            if buffer.count > limit {
+                print("[bridge] rejected a connection: line too long")
+                return self.closed(connection) // also forgets the client, so later sends say "no client"
+            }
             if let error { print("[bridge] connection error: \(error)") }
             if isComplete || error != nil { return self.closed(connection) }
             self.read(connection, buffer: buffer)
@@ -140,9 +152,12 @@ final class Bridge {
         }
         handlersLock.lock()
         let handler = handlers[event]
+        let prefixHandler = prefixHandlers.first { event.hasPrefix($0.key) }?.value
         handlersLock.unlock()
         if let handler {
             handler(payload)
+        } else if let prefixHandler {
+            prefixHandler(event, payload)
         } else {
             print("[bridge] no handler for \(event)")
         }

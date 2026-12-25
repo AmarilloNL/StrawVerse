@@ -15,6 +15,8 @@ public class CapacitorNodeJSPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Node can't restart in-process, so a reloaded loader page gets this again from whenReady().
     /// Only touched on Capacitor's plugin-call queue.
     private var lastBootError: String?
+    /// Answers the backend's `db-*` events (backend/utils/db.js) on SQLite in the data folder.
+    private var database: DatabaseBridge?
 
     override public func load() {
         guard let script = Bundle.main.path(forResource: "main.bundle", ofType: "js", inDirectory: "public/nodejs") else {
@@ -31,6 +33,7 @@ public class CapacitorNodeJSPlugin: CAPPlugin, CAPBridgedPlugin {
             emit("boot-error", ["message": "Can't create the data folder: \(error.localizedDescription)"])
             return
         }
+        database = DatabaseBridge(directory: dataDir)
         for event in ["server-ready", "boot-error"] {
             Bridge.shared.on(event) { [weak self] payload in
                 self?.emit(event, payload as? [String: Any] ?? [:])

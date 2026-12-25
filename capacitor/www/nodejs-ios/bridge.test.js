@@ -111,3 +111,44 @@ test("getDataPath returns STRAWVERSE_DATA_DIR", async (t) => {
   process.env.STRAWVERSE_DATA_DIR = "/tmp/strawverse-data";
   assert.equal(bridge.getDataPath(), "/tmp/strawverse-data");
 });
+
+test("a throwing listener doesn't block the next message", { timeout: 3000 }, async (t) => {
+  const { bridge, connected } = await withBridge(t);
+  // Like capacitor-nodejs, a listener's throw surfaces as an uncaught exception (main.js logs those).
+  const thrown = [];
+  const original = process.listeners("uncaughtException");
+  process.removeAllListeners("uncaughtException");
+  process.on("uncaughtException", (e) => thrown.push(e.message));
+  t.after(() => {
+    process.removeAllListeners("uncaughtException");
+    original.forEach((l) => process.on("uncaughtException", l));
+  });
+  bridge.channel.addListener("boom", () => {
+    throw new Error("listener failed");
+  });
+  const got = new Promise((resolve) => bridge.channel.addListener("db-response", resolve));
+  (await connected).write(
+    JSON.stringify({ event: "boom", payload: {} }) +
+      "\n" +
+      JSON.stringify({ event: "db-response", payload: { requestId: 1 } }) +
+      "\n",
+  );
+  assert.deepEqual(await got, { requestId: 1 });
+  assert.deepEqual(thrown, ["listener failed"]);
+});
+
+test("ignores malformed lines and an unheard error event", { timeout: 3000 }, async (t) => {
+  const { bridge, connected } = await withBridge(t);
+  const got = new Promise((resolve) => bridge.channel.addListener("db-response", resolve));
+  (await connected).write(
+    "null\n" +
+      "42\n" +
+      JSON.stringify({ payload: {} }) +
+      "\n" +
+      JSON.stringify({ event: "error", payload: { message: "nobody listens" } }) +
+      "\n" +
+      JSON.stringify({ event: "db-response", payload: { requestId: 2 } }) +
+      "\n",
+  );
+  assert.deepEqual(await got, { requestId: 2 });
+});

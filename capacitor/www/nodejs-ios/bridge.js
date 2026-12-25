@@ -40,7 +40,15 @@ socket.on("data", (chunk) => {
       console.error("[bridge] dropped a line that is not JSON");
       continue;
     }
-    channel.emit(message.event, message.payload);
+    if (!message || typeof message.event !== "string") {
+      console.error("[bridge] dropped a line that is not an event");
+      continue;
+    }
+    // One tick per message, like capacitor-nodejs's emitWrapper: a throwing listener can't hold
+    // up later lines. Skipping unheard events keeps an "error" event from throwing ERR_UNHANDLED_ERROR.
+    setImmediate(() => {
+      if (channel.listenerCount(message.event) > 0) channel.emit(message.event, message.payload);
+    });
   }
 });
 socket.on("error", (e) => console.error("[bridge] socket error: " + e.message));

@@ -2,40 +2,47 @@ import XCTest
 
 /// `db-*` requests from a real TCP client through a real Bridge to DatabaseBridge on real SQLite files.
 /// Expected shapes are the Java DatabaseBridge's (capacitor/android/app/DatabaseBridge.java).
+/// One Bridge and client for the whole class (a Bridge never takes a second client); each test gets
+/// a new DatabaseBridge, which replaces the previous one's `db-` handler, in a new folder.
 final class DatabaseBridgeTests: XCTestCase {
-    private var bridge: Bridge!
+    private static var link: (bridge: Bridge, client: LineClient)?
+    private static var nextId = 0
     private var database: DatabaseBridge!
     private var client: LineClient!
     private var directory: URL!
-    private var nextId = 0
 
     override func setUpWithError() throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        bridge = Bridge()
-        let (port, secret) = try bridge.start()
-        database = DatabaseBridge(directory: directory, bridge: bridge)
-        client = LineClient(port: port)
-        client.send(["event": "hello", "payload": ["secret": secret]])
+        if Self.link == nil {
+            let bridge = Bridge()
+            let (port, secret) = try bridge.start()
+            let client = LineClient(port: port)
+            client.send(["event": "hello", "payload": ["secret": secret]])
+            Self.link = (bridge, client)
+        }
+        let link = try XCTUnwrap(Self.link)
+        client = link.client
+        database = DatabaseBridge(directory: directory, bridge: link.bridge)
     }
 
     override func tearDownWithError() throws {
-        client.close()
-        try? FileManager.default.removeItem(at: directory)
+        if let directory { try? FileManager.default.removeItem(at: directory) }
     }
 
     /// Sends one request and returns its `db-response` payload.
     @discardableResult
     private func request(_ event: String, _ data: [String: Any] = [:]) throws -> [String: Any] {
-        nextId += 1
+        Self.nextId += 1
+        let id = Self.nextId
         var payload = data
-        payload["requestId"] = nextId
+        payload["requestId"] = id
         client.send(["event": event, "payload": payload])
         let line = try XCTUnwrap(client.readLine(), "no reply to \(event)")
-        XCTAssertTrue(line.contains("\"requestId\":\(nextId)"), "requestId must come back as a JSON number")
+        XCTAssertTrue(line.contains("\"requestId\":\(id)"), "requestId must come back as a JSON number")
         let message = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
         XCTAssertEqual(message["event"] as? String, "db-response")
         let response = try XCTUnwrap(message["payload"] as? [String: Any])
-        XCTAssertEqual(response["requestId"] as? Int, nextId)
+        XCTAssertEqual(response["requestId"] as? Int, id)
         return response
     }
 
