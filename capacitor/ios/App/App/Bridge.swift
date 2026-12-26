@@ -36,6 +36,10 @@ final class Bridge {
     private var listenGeneration = 0
     /// Failed attempts to listen again in a row.
     private var failedListens = 0
+    /// Wait before replacing a listener that stopped after it was ready: 0.1 s, doubling up to 2 s,
+    /// back to 0.1 s once a client says a valid hello. A listener that keeps failing once ready
+    /// would otherwise be replaced in a tight loop.
+    private var stoppedDelay: TimeInterval = 0.1
     private let handlersLock = NSLock()
     private var handlers: [String: (Any?) -> Void] = [:]
     private var prefixHandlers: [String: (String, Any?) -> Void] = [:]
@@ -133,7 +137,14 @@ final class Bridge {
 
     private func stopped(_ stopped: NWListener?) {
         guard let stopped, stopped === listener else { return }
-        listenAgain()
+        let delay = stoppedDelay
+        stoppedDelay = min(stoppedDelay * 2, 2)
+        let generation = listenGeneration
+        // Skipped when anything listened again in the meantime (restartIfNeeded, a client leaving).
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, generation == self.listenGeneration, stopped === self.listener else { return }
+            self.listenAgain()
+        }
     }
 
     /// On the queue. Replaces the listener with a new one on the same port, retrying until one is
@@ -255,6 +266,7 @@ final class Bridge {
                 return false
             }
             client = connection
+            stoppedDelay = 0.1
             connection.send(content: welcome, completion: .idempotent)
             print("[bridge] client connected")
             return true
