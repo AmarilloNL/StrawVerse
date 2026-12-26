@@ -194,7 +194,7 @@ jobs:
 
           wait_health "first launch"
 
-          # anikoto: its search page answers without a Cloudflare check (pahe needs DDoS-Guard cookies)
+          # anikoto: its search page answers without a Cloudflare check (pahe gets a Cloudflare challenge)
           status=$(api -X POST -d '{"args":["add","Anime","anikoto","TheYogMehta"]}' "$base/api/extensions")
           result=$(field 'd.get("result", {}).get("type")')
           echo "install anikoto: HTTP $status, $result"
