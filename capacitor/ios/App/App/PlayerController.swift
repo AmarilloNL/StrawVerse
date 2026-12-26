@@ -125,6 +125,7 @@ final class PlayerController: NSObject, AVPlayerViewControllerDelegate {
     private var lastSave = Date()
     private var playingSince: Date?
     private var unsavedPlaySecs = 0.0
+    private var lastSavedTime: Double?
     #if DEBUG
     private lazy var positionLabel = UILabel(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
     #endif
@@ -270,6 +271,13 @@ final class PlayerController: NSObject, AVPlayerViewControllerDelegate {
         lastSave = now
         let (current, duration) = position()
         guard current.isFinite, duration.isFinite, duration > 0, !history.mediaId.isEmpty else { return }
+        // AVKit pauses just before its Close button or the PiP close closes the player: that pause already saved
+        if unsavedPlaySecs == 0, let last = lastSavedTime, abs(current - last) < 0.5 {
+            #if DEBUG
+            NSLog("[player] save skipped: %@", reason)
+            #endif
+            return
+        }
         var body: [String: Any] = [
             "mediaId": history.mediaId,
             "type": history.type,
@@ -283,6 +291,7 @@ final class PlayerController: NSObject, AVPlayerViewControllerDelegate {
         ]
         if !history.malid.isEmpty { body["malid"] = history.malid }
         unsavedPlaySecs = 0
+        lastSavedTime = current
         #if DEBUG
         NSLog("[player] saved: %@", reason) // the CI player step counts these
         #endif

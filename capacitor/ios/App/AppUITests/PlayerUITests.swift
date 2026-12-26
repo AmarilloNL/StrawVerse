@@ -25,11 +25,10 @@ final class PlayerUITests: XCTestCase {
         card.tap()
 
         tapPlay(app)
-        let time = waitForPlayer(app)
+        // No screenshots here (each takes about 5 s): the saved second must land past the 5 s a resume
+        // goes back and before the last 15 s of the 30 s episode, which start over
+        let time = waitForPlayer(app, screenshot: false)
         XCTAssertTrue(waitForPosition(time, above: 2, within: 20), "playback did not pass 2 s within 20 s")
-        attachScreenshot(of: app, named: "player-playing")
-        // Closed right away: with the time a close takes (about 8 s here) the saved second lands past
-        // the 5 s a resume goes back and before the last 15 s of the 30 s episode, which start over
         closePlayer(app)
 
         // The next Play resumes where it was closed
@@ -55,10 +54,10 @@ final class PlayerUITests: XCTestCase {
 
     /// The player's position label, which only the player shows (Debug builds, PlayerController.swift).
     /// Waiting for it alone: each look at a playing app takes seconds, and the episode plays meanwhile.
-    private func waitForPlayer(_ app: XCUIApplication) -> XCUIElement {
+    private func waitForPlayer(_ app: XCUIApplication, screenshot: Bool = true) -> XCUIElement {
         let time = app.staticTexts["player-time"]
         let appeared = time.waitForExistence(timeout: 40)
-        attachScreenshot(of: app, named: "player-opened")
+        if screenshot || !appeared { attachScreenshot(of: app, named: "player-opened") }
         if !appeared { print(app.debugDescription) }
         XCTAssertTrue(appeared, "the native player did not appear")
         return time
