@@ -19,6 +19,7 @@ final class SearchUITests: XCTestCase {
         let field = app.webViews.textFields
             .matching(NSPredicate(format: "placeholderValue BEGINSWITH 'Search'")).firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 60), "no search field on Discover")
+        attachScreenshot(of: app, named: "discover")
         field.tap()
         field.typeText(term + "\n")
 
@@ -30,6 +31,23 @@ final class SearchUITests: XCTestCase {
         let found = result.waitForExistence(timeout: 120)
         attachScreenshot(of: app, named: "search")
         XCTAssertTrue(found, "no search result card appeared")
+
+        // The results without the keyboard, then Settings (behind More), for the layout checks
+        let done = app.buttons["Done"]
+        if done.waitForExistence(timeout: 5) { done.tap() }
+        sleep(1)
+        attachScreenshot(of: app, named: "discover-results")
+        tapWebElement(app, labeled: "More")
+        tapWebElement(app, labeled: "Settings")
+        sleep(3)
+        attachScreenshot(of: app, named: "settings")
+    }
+
+    private func tapWebElement(_ app: XCUIApplication, labeled label: String) {
+        let element = app.webViews.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", label)).firstMatch
+        XCTAssertTrue(element.waitForExistence(timeout: 30), "no \(label) in the UI")
+        element.tap()
     }
 
     private func attachScreenshot(of app: XCUIApplication, named name: String) {
