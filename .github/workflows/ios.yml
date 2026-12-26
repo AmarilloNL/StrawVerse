@@ -347,7 +347,8 @@ jobs:
           xcrun simctl io "$UDID" recordVideo --codec=h264 --force "$GITHUB_WORKSPACE/walkthrough/walkthrough.mp4" \
             > "$GITHUB_WORKSPACE/logs/recordvideo.log" 2>&1 &
           rec=$!
-          ( sleep 300; kill -INT "$rec" 2> /dev/null ) &
+          # The timer's sleep is killed with it, so no sleep outlives the step
+          ( sleep 300 & timer=$!; trap 'kill "$timer" 2> /dev/null; exit 0' TERM; wait "$timer"; kill -INT "$rec" 2> /dev/null ) &
           rec_cap=$!
           xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug \
             -destination "id=$UDID,arch=$(uname -m)" -derivedDataPath build \
@@ -360,6 +361,7 @@ jobs:
           kill -9 "$rec" 2> /dev/null || true
           wait "$rec" 2> /dev/null || true
           kill "$rec_cap" 2> /dev/null || true
+          wait "$rec_cap" 2> /dev/null || true
           ls -l "$GITHUB_WORKSPACE/walkthrough" || true
           grep -E "Test Case|Executed|error:|\*\* TEST" "$GITHUB_WORKSPACE/logs/xcodebuild-uitest.log" || tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-uitest.log"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/AppUITests.xcresult" --output-path "$RUNNER_TEMP/attachments" \
@@ -379,6 +381,7 @@ jobs:
       # never shipped) hands that stream to the download API the GUI uses. Logs counts and codes only.
       - name: Download through the backend into Documents
         if: always() && steps.api.outcome == 'success'
+        timeout-minutes: 15
         env:
           UDID: ${{ steps.sim.outputs.udid }}
           SIMCTL_CHILD_NSUnbufferedIO: "YES"
