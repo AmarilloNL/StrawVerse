@@ -16,6 +16,9 @@ final class Bridge {
     /// Longest line read from the authenticated client.
     static let maxLineBytes = 64 * 1024 * 1024
 
+    /// Seconds a new connection has to send its hello.
+    var helloTimeout: TimeInterval = 5
+
     private let queue = DispatchQueue(label: "app.strawverse.bridge")
     private var listener: NWListener?
     private var secret = ""
@@ -79,6 +82,11 @@ final class Bridge {
         print("[bridge] listening on 127.0.0.1:\(port.rawValue)")
         return (port.rawValue, secret)
     }
+
+    /// The listener now in use (for tests).
+    var currentListener: NWListener? { queue.sync { listener } }
+
+    func restartIfNeeded() {}
 
     /// Sends `{event, payload}` to Node. Dropped if Node isn't connected.
     func send(_ event: String, _ payload: Any?) {

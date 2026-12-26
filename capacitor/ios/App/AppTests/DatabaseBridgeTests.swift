@@ -2,7 +2,7 @@ import XCTest
 
 /// `db-*` requests from a real TCP client through a real Bridge to DatabaseBridge on real SQLite files.
 /// Expected shapes are the Java DatabaseBridge's (capacitor/android/app/DatabaseBridge.java).
-/// One Bridge and client for the whole class (a Bridge never takes a second client); each test gets
+/// One Bridge and client for the whole class (a Bridge takes one client at a time); each test gets
 /// a new DatabaseBridge, which replaces the previous one's `db-` handler, in a new folder.
 final class DatabaseBridgeTests: XCTestCase {
     private static var link: (bridge: Bridge, client: LineClient)?
