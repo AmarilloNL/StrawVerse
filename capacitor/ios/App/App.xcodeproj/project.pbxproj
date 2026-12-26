@@ -26,6 +26,10 @@
 		5A1E00000000000000000018 /* DatabaseBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E00000000000000000016 /* DatabaseBridge.swift */; };
 		5A1E0000000000000000001A /* DatabaseBridgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E00000000000000000019 /* DatabaseBridgeTests.swift */; };
 		5A1E0000000000000000001C /* SearchUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E0000000000000000001B /* SearchUITests.swift */; };
+		5A1E00000000000000000028 /* CloudflareBypassPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E00000000000000000027 /* CloudflareBypassPlugin.swift */; };
+		5A1E00000000000000000029 /* CloudflareBypassPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E00000000000000000027 /* CloudflareBypassPlugin.swift */; };
+		5A1E0000000000000000002B /* PlayerController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E0000000000000000002A /* PlayerController.swift */; };
+		5A1E0000000000000000002C /* PlayerController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E0000000000000000002A /* PlayerController.swift */; };
 		5A1E0000000000000000002E /* CloudflareBypassPluginTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E0000000000000000002D /* CloudflareBypassPluginTests.swift */; };
 		5A1E00000000000000000030 /* PlayerUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E0000000000000000002F /* PlayerUITests.swift */; };
 		5A1E00000000000000000032 /* Pods_AppTests.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5A1E00000000000000000031 /* Pods_AppTests.framework */; };
@@ -78,6 +82,8 @@
 		5A1E0000000000000000000E /* AppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		5A1E0000000000000000001B /* SearchUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchUITests.swift; sourceTree = "<group>"; };
 		5A1E0000000000000000001D /* AppUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AppUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		5A1E00000000000000000027 /* CloudflareBypassPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudflareBypassPlugin.swift; sourceTree = "<group>"; };
+		5A1E0000000000000000002A /* PlayerController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerController.swift; sourceTree = "<group>"; };
 		5A1E0000000000000000002D /* CloudflareBypassPluginTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudflareBypassPluginTests.swift; sourceTree = "<group>"; };
 		5A1E0000000000000000002F /* PlayerUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerUITests.swift; sourceTree = "<group>"; };
 		5A1E00000000000000000031 /* Pods_AppTests.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_AppTests.framework; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -154,6 +160,8 @@
 				5A1E00000000000000000003 /* NodeJSPlugin.swift */,
 				5A1E00000000000000000009 /* Bridge.swift */,
 				5A1E00000000000000000016 /* DatabaseBridge.swift */,
+				5A1E00000000000000000027 /* CloudflareBypassPlugin.swift */,
+				5A1E0000000000000000002A /* PlayerController.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
 				504EC3101FED79650016851F /* LaunchScreen.storyboard */,
@@ -388,6 +396,8 @@
 				5A1E00000000000000000004 /* NodeJSPlugin.swift in Sources */,
 				5A1E0000000000000000000A /* Bridge.swift in Sources */,
 				5A1E00000000000000000017 /* DatabaseBridge.swift in Sources */,
+				5A1E00000000000000000028 /* CloudflareBypassPlugin.swift in Sources */,
+				5A1E0000000000000000002B /* PlayerController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -400,6 +410,8 @@
 				5A1E00000000000000000018 /* DatabaseBridge.swift in Sources */,
 				5A1E0000000000000000001A /* DatabaseBridgeTests.swift in Sources */,
 				5A1E0000000000000000002E /* CloudflareBypassPluginTests.swift in Sources */,
+				5A1E00000000000000000029 /* CloudflareBypassPlugin.swift in Sources */,
+				5A1E0000000000000000002C /* PlayerController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

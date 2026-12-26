@@ -72,7 +72,7 @@ final class CloudflareBypassPluginTests: XCTestCase {
                      "updateDownloadNotification", "setDownloadNotificationEnabled", "requestBatteryOptimizationExclusion",
                      "updateApkDownloadProgress", "showApkDownloadedNotification", "installApk"]
         XCTAssertEqual(plugin.jsName, "CloudflareBypass")
-        XCTAssertEqual(Set(plugin.pluginMethods.map(\.name)), Set(names))
+        XCTAssertEqual(Set(plugin.pluginMethods.compactMap { $0.name }), Set(names))
         for name in names {
             XCTAssertTrue(plugin.responds(to: Selector(name + ":")), "\(name) has no @objc method")
         }
