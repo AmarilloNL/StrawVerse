@@ -8,7 +8,8 @@ import Security
 /// A client's first line must be `{"event":"hello","payload":{"secret":<secret>}}`, sent within
 /// `helloTimeout`, or it is closed. One client at a time: a second one is closed while the first is
 /// connected; once it has left, a new one may say hello (bridge.js reconnects after iOS reclaims the
-/// sockets of a suspended app). If the listener fails or is cancelled, it listens again on the same port.
+/// sockets of a suspended app). When the client leaves, or the listener fails or is cancelled, it
+/// listens again on the same port.
 /// Handlers run on the bridge's serial queue.
 final class Bridge {
     static let shared = Bridge()
@@ -236,11 +237,14 @@ final class Bridge {
     }
 
     private func closed(_ connection: NWConnection) {
+        connection.cancel()
         if connection === client {
             client = nil
             print("[bridge] client disconnected")
+            // Node only drops the link when iOS reclaimed its sockets, and then the listener still
+            // looks ready while it refuses connections (seen on CI with pid_shutdown_sockets).
+            listenAgain()
         }
-        connection.cancel()
     }
 
     static func constantTimeEqual(_ a: String, _ b: String) -> Bool {

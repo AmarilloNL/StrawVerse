@@ -115,13 +115,27 @@ test("check() leaves a working server alone", async (t) => {
   assert.equal(servers.length, 1);
 });
 
-test("a stalled event loop (the app was suspended) runs the check", async (t) => {
+// On CI the reclaimed listener raised no event, and the app was not suspended long enough to
+// notice a stall, so the port is checked every few seconds.
+test("the periodic check finds a listener that stopped answering", async (t) => {
   const port = await freePort();
   const { listen } = listener(t, port);
   const dead = deadServer();
-  keepListening(dead, listen, { port, retryMs: 10, tickMs: 20, suspendedMs: 100, log: quiet });
-  await new Promise((r) => setTimeout(r, 30));
-  const until = Date.now() + 200;
-  while (Date.now() < until); // the whole process is frozen while iOS suspends the app
+  keepListening(dead, listen, { port, retryMs: 10, tickMs: 20, log: quiet });
   assert.equal(await get(port), "ok");
+  assert.equal(dead.listening, false);
+});
+
+test("a probe that times out does not count as a dead listener", async (t) => {
+  const port = await freePort();
+  const { listen, servers } = listener(t, port);
+  const first = listen();
+  await once(first, "listening");
+  const { check } = keepListening(first, listen, { port, retryMs: 10, probeTimeoutMs: 1, log: quiet });
+  const until = Date.now() + 50;
+  check();
+  while (Date.now() < until); // a busy event loop: the probe's timer fires before its connect
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(first.listening, true);
+  assert.equal(servers.length, 1);
 });
