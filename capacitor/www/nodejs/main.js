@@ -107,7 +107,6 @@ process.on("unhandledRejection", (reason) => {
     reason?.stack || reason?.message || reason,
   );
 });
-if (isIOS) throw new Error("Forced boot failure (boot-error check)");
 const cheerio = require("cheerio");
 const axios = require("axios");
 const got = require("got");
