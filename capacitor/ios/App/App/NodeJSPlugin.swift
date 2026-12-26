@@ -98,9 +98,10 @@ public class CapacitorNodeJSPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 }
 
-/// Capacitor 6 only auto-registers plugins from npm packages; the app's own plugin is registered here.
+/// Capacitor 6 only auto-registers plugins from npm packages; the app's own plugins are registered here.
 class MainViewController: CAPBridgeViewController {
     override func capacitorDidLoad() {
         bridge?.registerPluginInstance(CapacitorNodeJSPlugin())
+        bridge?.registerPluginInstance(CloudflareBypassPlugin())
     }
 }
