@@ -96,6 +96,24 @@ final class CloudflareBypassPluginTests: XCTestCase {
         XCTAssertNil(saved.first?["malid"])
     }
 
+    // AVKit pauses the player when its Close button or the PiP close is tapped, just before the player closes
+    func testPauseThenCloseSavesOnceUnlessThePositionMoved() {
+        let item = PlaybackItem(url: URL(string: "http://127.0.0.1:9545/video?path=x.mp4")!, resumeSec: 0, skipTimes: [],
+                                subtitlesNote: nil)
+        let history = HistoryInfo(mediaId: "show", type: "Anime", title: "Show", number: 1, image: "", provider: "local", malid: "")
+        for (closeAt, saves) in [(12.2, 1), (20.0, 2)] {
+            let controller = PlayerController(item: item, history: history, speed: 1)
+            var saved: [Double] = []
+            controller.saveHistory = { saved.append($0["currentTime"] as? Double ?? -1) }
+            controller.started = true
+            controller.position = { (current: 12, duration: 30) }
+            controller.playbackChanged(.paused)
+            controller.position = { (current: closeAt, duration: 30) }
+            controller.close()
+            XCTAssertEqual(saved.count, saves, "closing at \(closeAt) s after a pause at 12 s")
+        }
+    }
+
     private func object(_ text: String) throws -> [String: Any] {
         try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
     }

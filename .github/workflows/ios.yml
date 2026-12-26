@@ -491,7 +491,22 @@ jobs:
                   if a["suggestedHumanReadableName"].startswith("player-"):
                       shutil.copy(src + "/" + a["exportedFileName"], dst + "/xcuitest-" + a["suggestedHumanReadableName"])
           ' "$RUNNER_TEMP/player-attachments" "$GITHUB_WORKSPACE/screenshots" || true
+          # One history save per close: AVKit pauses the player just before it closes, and that pause
+          # and the close must not both save. The Debug build logs "[player] saved: <reason>".
+          xcrun simctl spawn "$UDID" log show --last 15m --style compact \
+            --predicate 'process == "App" AND eventMessage CONTAINS "[player]"' > "$RUNNER_TEMP/player-events.log" || true
+          python3 -c '
+          import re, sys
+          counts, n = [], None
+          for line in open(sys.argv[1]):
+              if "[player] opened" in line: n = 0
+              elif n is not None and re.search(r"\[player\] saved: (pause|close)", line): n += 1
+              elif n is not None and "[player] closed" in line: counts.append(n); n = None
+          for i, c in enumerate(counts, 1): print(f"player session {i}: {c} save(s) when it closed")
+          sys.exit(0 if counts and all(c == 1 for c in counts) else 1)
+          ' "$RUNNER_TEMP/player-events.log" && saves=ok || saves=bad
           [ "$status" = 0 ] || exit $status
+          [ "$saves" = ok ] || { echo "::error::Closing the player did not save history exactly once"; exit 1; }
           # The test has ended and stopped the app; start it again to ask its backend
           xcrun simctl launch "$UDID" app.strawverse.ios > /dev/null
           end=$((SECONDS + 120))

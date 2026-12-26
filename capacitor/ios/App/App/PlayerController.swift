@@ -120,7 +120,7 @@ final class PlayerController: NSObject, AVPlayerViewControllerDelegate {
     private weak var presenter: UIViewController?
     private var timeObserver: Any?
     private var observations: [NSKeyValueObservation] = []
-    private var started = false
+    var started = false // internal for AppTests
     private var pipActive = false
     private var lastSave = Date()
     private var playingSince: Date?
@@ -205,7 +205,7 @@ final class PlayerController: NSObject, AVPlayerViewControllerDelegate {
     func close() {
         guard !isClosed else { return }
         isClosed = true
-        save()
+        save("close")
         observations.removeAll()
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
@@ -244,12 +244,12 @@ final class PlayerController: NSObject, AVPlayerViewControllerDelegate {
         player.playImmediately(atRate: speed)
     }
 
-    private func playbackChanged(_ status: AVPlayer.TimeControlStatus) {
+    func playbackChanged(_ status: AVPlayer.TimeControlStatus) {
         guard !isClosed, started else { return }
         if status == .playing {
             if playingSince == nil { playingSince = Date() }
         } else if status == .paused {
-            save()
+            save("pause")
         }
     }
 
@@ -257,10 +257,10 @@ final class PlayerController: NSObject, AVPlayerViewControllerDelegate {
         #if DEBUG
         positionLabel.text = String(format: "%.1f", seconds)
         #endif
-        if !isClosed, started, Date().timeIntervalSince(lastSave) >= 15 { save() }
+        if !isClosed, started, Date().timeIntervalSince(lastSave) >= 15 { save("tick") }
     }
 
-    private func save() {
+    private func save(_ reason: String) {
         let now = Date()
         if let since = playingSince {
             let elapsed = now.timeIntervalSince(since)
@@ -283,6 +283,9 @@ final class PlayerController: NSObject, AVPlayerViewControllerDelegate {
         ]
         if !history.malid.isEmpty { body["malid"] = history.malid }
         unsavedPlaySecs = 0
+        #if DEBUG
+        NSLog("[player] saved: %@", reason) // the CI player step counts these
+        #endif
         saveHistory(body)
     }
 
