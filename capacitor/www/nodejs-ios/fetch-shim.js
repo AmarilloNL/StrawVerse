@@ -60,6 +60,8 @@ function makeHeaders(raw) {
 }
 
 function decode(buffer, encoding) {
+  // HEAD, 204 and 304 answers can name an encoding yet carry no bytes; undici gives an empty body.
+  if (buffer.length === 0) return buffer;
   switch (String(encoding || "").toLowerCase()) {
     case "gzip":
     case "x-gzip":
@@ -145,6 +147,8 @@ async function fetch(input, init = {}, timeoutMs = DEFAULT_TIMEOUT_MS) {
       if (next.origin !== url.origin) {
         delete headers.authorization;
         delete headers.cookie;
+        delete headers["proxy-authorization"];
+        delete headers.host;
       }
       url = next;
       continue;

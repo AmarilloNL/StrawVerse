@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const http = require("node:http");
 const path = require("node:path");
+const zlib = require("node:zlib");
 
 const { installFetch } = require(path.join(__dirname, "fetch-shim.js"));
 
@@ -12,6 +13,8 @@ const { fetch } = target;
 
 let base;
 let server;
+let otherBase;
+let otherServer;
 const seen = [];
 
 test.before(async () => {
@@ -32,6 +35,15 @@ test.before(async () => {
       } else if (req.url === "/redirect") {
         res.writeHead(302, { Location: "/text" });
         res.end();
+      } else if (req.url === "/gzip") {
+        res.writeHead(200, { "Content-Encoding": "gzip" });
+        res.end(req.method === "HEAD" ? undefined : zlib.gzipSync("zipped"));
+      } else if (req.url === "/empty-gzip") {
+        res.writeHead(204, { "Content-Encoding": "gzip" });
+        res.end();
+      } else if (req.url === "/cross") {
+        res.writeHead(302, { Location: `${otherBase}/seen` });
+        res.end();
       } else if (req.url === "/slow") {
         setTimeout(() => res.end("late"), 2000);
       } else {
@@ -42,9 +54,19 @@ test.before(async () => {
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${server.address().port}`;
+
+  // A second port is a second origin.
+  otherServer = http.createServer((req, res) => {
+    seen.push({ method: req.method, url: req.url, headers: req.headers });
+    res.end("other");
+  });
+  await new Promise((resolve) => otherServer.listen(0, "127.0.0.1", resolve));
+  otherBase = `http://127.0.0.1:${otherServer.address().port}`;
 });
 
 test.after(() => {
+  otherServer.closeAllConnections();
+  otherServer.close();
   server.closeAllConnections();
   server.close();
 });
@@ -128,4 +150,34 @@ test("gives up like a network failure when the server goes quiet", async () => {
     return true;
   });
   assert.ok(Date.now() - started < 1500);
+});
+
+test("decodes gzip, and an empty gzip body (HEAD, 204) is just empty", async () => {
+  assert.equal(await (await fetch(`${base}/gzip`)).text(), "zipped");
+  const head = await fetch(`${base}/gzip`, { method: "HEAD" });
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), "");
+  const empty = await fetch(`${base}/empty-gzip`);
+  assert.equal(empty.status, 204);
+  assert.equal(await empty.text(), "");
+});
+
+test("a cross-origin redirect drops host and credential headers", async () => {
+  const res = await fetch(`${base}/cross`, {
+    headers: {
+      Host: "vhost.example",
+      Authorization: "Bearer a",
+      Cookie: "c=1",
+      "Proxy-Authorization": "Basic b",
+      "X-Keep": "1",
+    },
+  });
+  assert.equal(await res.text(), "other");
+  const req = seen.at(-1);
+  assert.equal(req.url, "/seen");
+  assert.equal(req.headers.host, otherBase.slice("http://".length));
+  assert.equal(req.headers.authorization, undefined);
+  assert.equal(req.headers.cookie, undefined);
+  assert.equal(req.headers["proxy-authorization"], undefined);
+  assert.equal(req.headers["x-keep"], "1");
 });
