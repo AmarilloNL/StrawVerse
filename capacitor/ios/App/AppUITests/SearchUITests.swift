@@ -39,7 +39,10 @@ final class SearchUITests: XCTestCase {
         attachScreenshot(of: app, named: "discover-results")
         tapWebElement(app, labeled: "More")
         tapWebElement(app, labeled: "Settings")
-        sleep(3)
+        // Settings shows "Loading configurations..." first; its section list comes after
+        let section = app.webViews.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == 'Appearance'")).firstMatch
+        XCTAssertTrue(section.waitForExistence(timeout: 60), "Settings did not finish loading")
         attachScreenshot(of: app, named: "settings")
     }
 
