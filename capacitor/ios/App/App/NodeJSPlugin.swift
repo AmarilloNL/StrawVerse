@@ -1,5 +1,6 @@
 import Capacitor
 import Foundation
+import UIKit
 
 /// The `CapacitorNodeJS` plugin www/loader.js talks to: starts the bundled backend
 /// (public/nodejs/main.bundle.js), forwards its `server-ready`/`boot-error` from the Bridge,
@@ -46,6 +47,9 @@ public class CapacitorNodeJSPlugin: CAPPlugin, CAPBridgedPlugin {
             emit("boot-error", ["message": "Can't start the Node bridge: \(error.localizedDescription)"])
             return
         }
+        // iOS may reclaim the listener of a suspended app; the Bridge also restarts it when it fails.
+        _ = NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification,
+                                                   object: nil, queue: nil) { _ in Bridge.shared.restartIfNeeded() }
         let env = [
             "STRAWVERSE_DATA_DIR": dataDir.path,
             "STRAWVERSE_BRIDGE_PORT": String(link.port),

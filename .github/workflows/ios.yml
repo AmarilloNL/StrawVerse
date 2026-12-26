@@ -144,13 +144,18 @@ jobs:
           xcrun simctl io "$UDID" screenshot screenshots/home.png
           echo "--- app stdout/stderr"
           cat logs/app-stdout.log logs/app-stderr.log
-          echo "--- bridge listener (must be 127.0.0.1 only)"
-          lsof -nP -a -c '/^App$/' -iTCP -sTCP:LISTEN || true
           echo "--- app process"
           xcrun simctl spawn "$UDID" launchctl list \
             | awk -v id="$bundle_id" 'index($3, id) && $1 ~ /^[0-9]+$/ { print; found = 1 } END { exit !found }' \
             || { echo "::error::The app is no longer running"; exit 1; }
           [ "$listening" = yes ] || { echo "::error::The backend never logged Express listening"; exit 1; }
+          echo "--- listening sockets (all but Express on :9545 must be 127.0.0.1)"
+          lsof -nP -a -c '/^App$/' -iTCP -sTCP:LISTEN | tee "$RUNNER_TEMP/listen.txt" || true
+          # NAME is the 9th column, e.g. 127.0.0.1:50956 or *:9545
+          awk 'NR > 1 && $9 ~ /^127\.0\.0\.1:/ { n++ } END { exit !n }' "$RUNNER_TEMP/listen.txt" \
+            || { echo "::error::The bridge is not listening on 127.0.0.1"; exit 1; }
+          open=$(awk 'NR > 1 && $9 !~ /^127\.0\.0\.1:/ && $9 !~ /:9545$/ { print $9 }' "$RUNNER_TEMP/listen.txt")
+          [ -z "$open" ] || { echo "::error::Listening beyond loopback: $open"; exit 1; }
 
       # Talks to the app's backend from the runner: the Simulator shares the Mac's loopback.
       # Logs HTTP status codes and counts only, never response bodies.
@@ -223,6 +228,29 @@ jobs:
           echo "same process after the cycle"
           wait_health "after background/foreground"
           check_state "after background/foreground"
+
+          # What iOS may do to a suspended app (Apple TN2277): XNU's pid_shutdown_sockets, level
+          # DISCONNECT_ALL (2), defuncts every socket of the process. Bridge and Express must come back.
+          echo "--- socket reclaim"
+          xcrun simctl launch "$UDID" com.apple.Preferences > /dev/null
+          sleep 10
+          lsof -nP -a -p "$pid" -iTCP | awk '$9 ~ /127\.0\.0\.1|:9545/ { print $8, $9, $10 }' || true
+          sudo python3 -c '
+          import ctypes, os, sys
+          libc = ctypes.CDLL(None, use_errno=True)
+          shutdown = getattr(libc, "pid_shutdown_sockets", None)
+          rc = shutdown(int(sys.argv[1]), 2) if shutdown else libc.syscall(436, int(sys.argv[1]), 2)
+          if rc != 0:
+              sys.exit("pid_shutdown_sockets failed: " + os.strerror(ctypes.get_errno()))
+          ' "$pid" || fail "Could not reclaim the app's sockets"
+          echo "sockets after the reclaim:"
+          lsof -nP -a -p "$pid" -iTCP | awk '$9 ~ /127\.0\.0\.1|:9545/ { print $8, $9, $10 }' || true
+          xcrun simctl launch "$UDID" "$bundle_id" > /dev/null
+          sleep 5
+          [ "$(app_pid)" = "$pid" ] || fail "The app was restarted instead of resumed (reclaim)"
+          wait_health "after a socket reclaim"
+          check_state "after a socket reclaim"
+          grep -E '\[bridge\]|\[ios\] Express' logs/app-stdout.log logs/app-stderr.log | tail -n 30 || true
 
           echo "--- relaunch"
           xcrun simctl terminate "$UDID" "$bundle_id"

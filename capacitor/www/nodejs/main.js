@@ -1672,13 +1672,20 @@ async function boot() {
   const routes = require("../../../backend/routes/index");
   appExpress.use(routes);
 
-  appExpress.listen(PORT, "0.0.0.0", () => {
+  const expressServer = appExpress.listen(PORT, "0.0.0.0", () => {
     logger.info(
       `[${isIOS ? "ios" : "android"}] Express listening on port ${PORT} (0.0.0.0)`,
     );
     iosServerReady = true;
     if (channel) channel.send("server-ready", { port: PORT });
   });
+  if (isIOS) {
+    require("../nodejs-ios/keep-listening").keepListening(
+      expressServer,
+      () => appExpress.listen(PORT, "0.0.0.0"),
+      { port: PORT },
+    );
+  }
 
   try {
     const { AniListLoadSession } = require("../../../backend/utils/anilist");

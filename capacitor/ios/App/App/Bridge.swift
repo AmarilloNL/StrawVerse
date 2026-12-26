@@ -5,8 +5,10 @@ import Security
 /// Loopback TCP link to Node (www/nodejs-ios/bridge.js, bundled as `require("bridge")`).
 ///
 /// Wire format, both ways: one JSON object per line, `{"event": String, "payload": Any}`.
-/// A client's first line must be `{"event":"hello","payload":{"secret":<secret>}}` or it is closed.
-/// Only one client is ever accepted: not a second one, and not a new one after it disconnects.
+/// A client's first line must be `{"event":"hello","payload":{"secret":<secret>}}`, sent within
+/// `helloTimeout`, or it is closed. One client at a time: a second one is closed while the first is
+/// connected; once it has left, a new one may say hello (bridge.js reconnects after iOS reclaims the
+/// sockets of a suspended app). If the listener fails or is cancelled, it listens again on the same port.
 /// Handlers run on the bridge's serial queue.
 final class Bridge {
     static let shared = Bridge()
@@ -21,9 +23,9 @@ final class Bridge {
 
     private let queue = DispatchQueue(label: "app.strawverse.bridge")
     private var listener: NWListener?
+    private var port: NWEndpoint.Port?
     private var secret = ""
     private var client: NWConnection?
-    private var authenticated = false
     private let handlersLock = NSLock()
     private var handlers: [String: (Any?) -> Void] = [:]
     private var prefixHandlers: [String: (String, Any?) -> Void] = [:]
@@ -53,32 +55,21 @@ final class Bridge {
         }
         secret = bytes.map { String(format: "%02x", $0) }.joined()
 
-        let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
-        let listener = try NWListener(using: parameters)
-        listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
-
         let settled = DispatchSemaphore(value: 0)
         var failure: Error?
-        listener.stateUpdateHandler = { state in
-            switch state {
-            case .ready:
-                settled.signal()
-            case .failed(let error):
-                print("[bridge] listener failed: \(error)")
-                failure = error
-                settled.signal()
-            default:
-                break
-            }
+        let listener = try makeListener(port: .any) { error in
+            failure = error
+            settled.signal()
         }
-        listener.start(queue: queue)
         guard settled.wait(timeout: .now() + 5) == .success, failure == nil, let port = listener.port else {
             listener.cancel()
             throw failure ?? NSError(domain: "Bridge", code: 0,
                                      userInfo: [NSLocalizedDescriptionKey: "The bridge listener did not start"])
         }
-        self.listener = listener
+        queue.sync {
+            self.listener = listener
+            self.port = port
+        }
         print("[bridge] listening on 127.0.0.1:\(port.rawValue)")
         return (port.rawValue, secret)
     }
@@ -86,7 +77,70 @@ final class Bridge {
     /// The listener now in use (for tests).
     var currentListener: NWListener? { queue.sync { listener } }
 
-    func restartIfNeeded() {}
+    /// Listens again if the listener has failed, was cancelled or could not be made again.
+    /// Called when the app comes to the foreground; does nothing before `start()`.
+    func restartIfNeeded() {
+        queue.async { [self] in
+            guard port != nil else { return }
+            switch listener?.state {
+            case nil, .failed?, .cancelled?: listenAgain()
+            default: break
+            }
+        }
+    }
+
+    /// A loopback listener on `port`. `settled` gets nil once it is ready, or the error if it fails first;
+    /// a failure or cancel after that makes the bridge listen again, if it is still the current listener.
+    private func makeListener(port: NWEndpoint.Port, settled: @escaping (Error?) -> Void) throws -> NWListener {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: port)
+        parameters.allowLocalEndpointReuse = true
+        let listener = try NWListener(using: parameters)
+        listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
+        var isSettled = false
+        listener.stateUpdateHandler = { [weak self, weak listener] state in
+            switch state {
+            case .ready where !isSettled:
+                isSettled = true
+                settled(nil)
+            case .failed(let error):
+                print("[bridge] listener failed: \(error)")
+                if isSettled { self?.stopped(listener) } else { isSettled = true; settled(error) }
+            case .cancelled where isSettled:
+                self?.stopped(listener)
+            default:
+                break
+            }
+        }
+        listener.start(queue: queue)
+        return listener
+    }
+
+    private func stopped(_ stopped: NWListener?) {
+        guard let stopped, stopped === listener else { return }
+        listenAgain()
+    }
+
+    /// On the queue. Replaces the listener with a new one on the same port, retrying a few times.
+    private func listenAgain(attempt: Int = 1) {
+        guard let port else { return }
+        let old = listener
+        listener = nil
+        old?.cancel() // its .cancelled is ignored: it is no longer `listener`
+        let retry = { [weak self] (error: Error) in
+            print("[bridge] listening again failed (attempt \(attempt)): \(error)")
+            guard attempt < 10 else { return }
+            self?.queue.asyncAfter(deadline: .now() + 1) { self?.listenAgain(attempt: attempt + 1) }
+        }
+        do {
+            listener = try makeListener(port: port) { error in
+                if let error { return retry(error) }
+                print("[bridge] listening again on 127.0.0.1:\(port.rawValue)")
+            }
+        } catch {
+            retry(error)
+        }
+    }
 
     /// Sends `{event, payload}` to Node. Dropped if Node isn't connected.
     func send(_ event: String, _ payload: Any?) {
@@ -104,9 +158,14 @@ final class Bridge {
 
     private func accept(_ connection: NWConnection) {
         print("[bridge] incoming connection")
-        if authenticated { return reject(connection, "a client already connected") }
+        if client != nil { return reject(connection, "a client already connected") }
         connection.start(queue: queue)
         read(connection, buffer: Data())
+        queue.asyncAfter(deadline: .now() + helloTimeout) { [weak self] in
+            guard let self, connection !== self.client else { return }
+            if case .cancelled = connection.state { return }
+            self.reject(connection, "no hello in time")
+        }
     }
 
     private func read(_ connection: NWConnection, buffer: Data) {
@@ -144,11 +203,10 @@ final class Bridge {
                 reject(connection, "first line is not a valid hello")
                 return false
             }
-            if authenticated {
+            if client != nil {
                 reject(connection, "a client already connected")
                 return false
             }
-            authenticated = true
             client = connection
             print("[bridge] client connected")
             return true

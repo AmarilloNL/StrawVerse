@@ -85,7 +85,7 @@ final class BridgeTests: XCTestCase {
         let old = try XCTUnwrap(bridge.currentListener)
         old.cancel()
         var restarted: NWListener?
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(10)
         while restarted == nil, Date() < deadline {
             if let listener = bridge.currentListener, listener !== old, case .ready = listener.state {
                 restarted = listener
