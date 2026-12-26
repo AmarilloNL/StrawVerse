@@ -132,6 +132,30 @@ final class BridgeTests: XCTestCase {
         XCTAssertTrue(bridge.currentListener === before)
     }
 
+    // A listener that stops each time it is ready must not be replaced in a tight loop: it waits
+    // 0.1 s, doubling up to 2 s, and 0.1 s again once a client has said a valid hello.
+    func testListenerThatKeepsStoppingBacksOff() throws {
+        var current = try XCTUnwrap(bridge.currentListener)
+        var waits: [TimeInterval] = []
+        for _ in 0..<6 {
+            let stoppedAt = Date()
+            current.cancel()
+            current = try XCTUnwrap(newListener(replacing: current), "the bridge should listen again")
+            waits.append(Date().timeIntervalSince(stoppedAt))
+        }
+        XCTAssertLessThan(waits[0], 1, "waits: \(waits)")
+        XCTAssertGreaterThan(waits[4], 1.5, "waits: \(waits)")
+        XCTAssertGreaterThan(waits[5], 1.9, "waits: \(waits)")
+        XCTAssertLessThan(waits[5], 3, "waits: \(waits)")
+
+        let client = LineClient(port: port)
+        try client.handshake(secret: secret)
+        let stoppedAt = Date()
+        current.cancel()
+        XCTAssertNotNil(newListener(replacing: current), "the bridge should listen again")
+        XCTAssertLessThan(Date().timeIntervalSince(stoppedAt), 1, "a valid hello should reset the wait")
+    }
+
     // 12 failures take about 17 s with the 0.1 s to 2 s backoff.
     func testListenAgainKeepsRetryingPastTenFailures() throws {
         let old = try XCTUnwrap(bridge.currentListener)
