@@ -56,23 +56,30 @@ final class BridgeTests: XCTestCase {
         XCTAssertNil(client.readLine(), "an endless first line should be closed")
     }
 
-    func testAcceptsNewClientAfterDisconnect() throws {
+    /// The listener that replaced `old` once it is ready, or nil after 10 s.
+    private func newListener(replacing old: NWListener) -> NWListener? {
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if let listener = bridge.currentListener, listener !== old, case .ready = listener.state { return listener }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return nil
+    }
+
+    // After a reclaim iOS leaves the listener looking ready while it refuses connections, so the
+    // bridge listens again whenever its client leaves; then a new client may say hello.
+    func testListensAgainAndAcceptsNewClientAfterDisconnect() throws {
+        let old = try XCTUnwrap(bridge.currentListener)
         let first = LineClient(port: port)
         first.send(hello(secret), ["event": "ping", "payload": ["n": 1]])
         XCTAssertEqual(try first.readJSON()["event"] as? String, "pong")
         first.close()
 
-        // The bridge sees the close on its own queue; a hello that beats it is rejected, so retry as bridge.js does.
-        var reply: String?
-        for _ in 0..<20 where reply == nil {
-            let next = LineClient(port: port)
-            next.send(hello(secret), ["event": "ping", "payload": ["n": 2]])
-            reply = next.readLine()
-            if reply == nil { Thread.sleep(forTimeInterval: 0.1) }
-        }
-        let line = try XCTUnwrap(reply, "a new client should be accepted once the first one left")
-        let pong = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
-        XCTAssertEqual(pong["payload"] as? [String: Int], ["n": 2])
+        let listener = try XCTUnwrap(newListener(replacing: old), "the bridge should listen again once its client left")
+        XCTAssertEqual(listener.port?.rawValue, port)
+        let next = LineClient(port: port)
+        next.send(hello(secret), ["event": "ping", "payload": ["n": 2]])
+        XCTAssertEqual(try next.readJSON()["payload"] as? [String: Int], ["n": 2])
     }
 
     func testClosesConnectionWithoutHello() throws {
@@ -84,16 +91,7 @@ final class BridgeTests: XCTestCase {
     func testListensAgainOnSamePortAfterListenerStops() throws {
         let old = try XCTUnwrap(bridge.currentListener)
         old.cancel()
-        var restarted: NWListener?
-        let deadline = Date().addingTimeInterval(10)
-        while restarted == nil, Date() < deadline {
-            if let listener = bridge.currentListener, listener !== old, case .ready = listener.state {
-                restarted = listener
-            } else {
-                Thread.sleep(forTimeInterval: 0.05)
-            }
-        }
-        let listener = try XCTUnwrap(restarted, "the bridge should listen again")
+        let listener = try XCTUnwrap(newListener(replacing: old), "the bridge should listen again")
         XCTAssertEqual(listener.port?.rawValue, port)
 
         let client = LineClient(port: port)
