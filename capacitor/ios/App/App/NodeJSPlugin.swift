@@ -25,15 +25,22 @@ public class CapacitorNodeJSPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         let dataDir: URL
+        var documents: URL
         do {
             dataDir = try FileManager.default
                 .url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
                 .appendingPathComponent("StrawVerse", isDirectory: true)
             try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+            // Downloads go here (STRAWVERSE_PUBLIC_ROOT): Files shows it (Info.plist), iCloud backup skips it.
+            documents = try FileManager.default
+                .url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         } catch {
             emit("boot-error", ["message": "Can't create the data folder: \(error.localizedDescription)"])
             return
         }
+        var noBackup = URLResourceValues()
+        noBackup.isExcludedFromBackup = true
+        try? documents.setResourceValues(noBackup)
         database = DatabaseBridge(directory: dataDir)
         for event in ["server-ready", "boot-error"] {
             Bridge.shared.on(event) { [weak self] payload in
@@ -50,11 +57,16 @@ public class CapacitorNodeJSPlugin: CAPPlugin, CAPBridgedPlugin {
         // iOS may reclaim the listener of a suspended app; the Bridge also restarts it when it fails.
         _ = NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification,
                                                    object: nil, queue: nil) { _ in Bridge.shared.restartIfNeeded() }
-        let env = [
+        var env = [
             "STRAWVERSE_DATA_DIR": dataDir.path,
+            "STRAWVERSE_PUBLIC_ROOT": documents.path,
             "STRAWVERSE_BRIDGE_PORT": String(link.port),
             "STRAWVERSE_BRIDGE_SECRET": link.secret,
         ]
+        #if DEBUG
+        // main.js runs the CI JS remux self-test only with this; Release builds don't contain it.
+        env["STRAWVERSE_SELFTEST_ALLOWED"] = "1"
+        #endif
         NodeRunner.shared.start(scriptPath: script, env: env) { [weak self] code in
             self?.emit("boot-error", ["message": "Node exited with code \(code)"])
         }

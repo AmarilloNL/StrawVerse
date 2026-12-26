@@ -1686,7 +1686,12 @@ async function boot() {
     iosServerReady = true;
     if (channel) channel.send("server-ready", { port: PORT });
     // CI only: the iOS job sets this to prove the worker and Mediabunny run inside the app.
-    if (isIOS && process.env.STRAWVERSE_JS_REMUX_SELFTEST) {
+    // Only Debug builds set STRAWVERSE_SELFTEST_ALLOWED (NodeJSPlugin.swift), so Release never runs it.
+    if (
+      isIOS &&
+      process.env.STRAWVERSE_JS_REMUX_SELFTEST &&
+      process.env.STRAWVERSE_SELFTEST_ALLOWED === "1"
+    ) {
       setTimeout(() => {
         require("../nodejs-ios/js-remux-worker").selfTest(
           global.__strawverseJsRemux,

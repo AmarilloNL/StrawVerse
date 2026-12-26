@@ -11,7 +11,8 @@ let activeRemuxCount = 0;
 const remuxWaiters = [];
 
 function getRemuxConcurrencyLimit(settings = null, android = isAndroidRuntime()) {
-  if (android) return 1;
+  // iOS: two JS remux workers (~120 MB each) risk the app being killed for memory
+  if (android || process.platform === "ios") return 1;
   const parsed = parseInt(settings?.remuxConcurrency, 10);
   if (!Number.isFinite(parsed) || parsed < 1) return 1;
   return Math.min(parsed, 2);

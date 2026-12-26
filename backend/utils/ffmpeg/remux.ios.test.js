@@ -155,3 +155,26 @@ test("ios container is always mp4", (t) => {
   assert.equal(downloadContainerFor({ downloadContainer: "mkv" }), "mp4");
   assert.equal(downloadContainerFor({ downloadContainer: "mp4" }), "mp4");
 });
+
+test("ios remuxes one at a time, whatever the setting", async (t) => {
+  const { getRemuxConcurrencyLimit } = require("./remux");
+  assert.equal(getRemuxConcurrencyLimit({ remuxConcurrency: 2 }, false), 2, "desktop keeps the setting");
+  const a = tmpDir(t);
+  const b = tmpDir(t);
+  let running = 0;
+  let most = 0;
+  onIos(t, async (opts) => {
+    most = Math.max(most, ++running);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    fs.writeFileSync(opts.outputPath, "mp4 data");
+    running--;
+    return { durationSec: 1, videoPackets: 1, audioPackets: 1 };
+  });
+  assert.equal(getRemuxConcurrencyLimit({ remuxConcurrency: 2 }, false), 1);
+  // Two workers at ~120 MB each risk iOS killing the app for memory
+  const settingsLoader = async () => ({ remuxConcurrency: 2 });
+  await Promise.all(
+    [a, b].map(({ ts, out }) => remuxMedia({ videoInput: ts, outputPath: out, container: "mp4", settingsLoader })),
+  );
+  assert.equal(most, 1);
+});
