@@ -130,7 +130,12 @@ jobs:
           xcrun simctl launch --terminate-running-process \
             --stdout="$PWD/logs/app-stdout.log" --stderr="$PWD/logs/app-stderr.log" \
             "$UDID" "$bundle_id"
-          sleep 20
+          # The backend takes ~15 s to come up in the Simulator, the UI some more after that
+          for _ in $(seq 120); do
+            grep -q "Express listening" logs/app-stdout.log 2>/dev/null && break
+            sleep 1
+          done
+          sleep 30
           xcrun simctl io "$UDID" screenshot screenshots/start.png
           echo "--- app stdout/stderr"
           cat logs/app-stdout.log logs/app-stderr.log
