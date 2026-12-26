@@ -14,6 +14,13 @@ final class SearchUITests: XCTestCase {
             .matching(NSPredicate(format: "label == 'Discover'")).firstMatch
         XCTAssertTrue(discover.waitForExistence(timeout: 300), "the StrawVerse UI did not appear")
         attachScreenshot(of: app, named: "home")
+        let homeField = app.webViews.textFields
+            .matching(NSPredicate(format: "placeholderValue BEGINSWITH 'Search'")).firstMatch
+        let statLabel = app.webViews.staticTexts
+            .matching(NSPredicate(format: "label ==[c] 'Time Watched'")).firstMatch
+        XCTAssertTrue(homeField.waitForExistence(timeout: 30), "no search field on Home")
+        XCTAssertTrue(statLabel.waitForExistence(timeout: 30), "no library stats on Home")
+        assertClear(of: homeField, statLabel, "Home: the first stat card")
         discover.tap()
 
         let field = app.webViews.textFields
@@ -37,6 +44,7 @@ final class SearchUITests: XCTestCase {
         if done.waitForExistence(timeout: 5) { done.tap() }
         sleep(1)
         attachScreenshot(of: app, named: "discover-results")
+        assertClear(of: field, result, "Discover: the first result card")
         tapWebElement(app, labeled: "More")
         tapWebElement(app, labeled: "Settings")
         // Settings shows "Loading configurations..." first; its section list comes after
@@ -44,6 +52,13 @@ final class SearchUITests: XCTestCase {
             .matching(NSPredicate(format: "label == 'Appearance'")).firstMatch
         XCTAssertTrue(section.waitForExistence(timeout: 60), "Settings did not finish loading")
         attachScreenshot(of: app, named: "settings")
+    }
+
+    // The header must hold the search row: content below it may not start inside the field.
+    private func assertClear(of field: XCUIElement, _ below: XCUIElement, _ what: String) {
+        let f = field.frame, b = below.frame
+        print("layout check \(what): field \(f), element \(b)")
+        XCTAssertGreaterThanOrEqual(b.minY, f.maxY, "\(what) overlaps the search field")
     }
 
     private func tapWebElement(_ app: XCUIApplication, labeled label: String) {
