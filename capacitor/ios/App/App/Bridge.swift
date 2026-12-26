@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Network
 import Security
@@ -5,16 +6,20 @@ import Security
 /// Loopback TCP link to Node (www/nodejs-ios/bridge.js, bundled as `require("bridge")`).
 ///
 /// Wire format, both ways: one JSON object per line, `{"event": String, "payload": Any}`.
-/// A client's first line must be `{"event":"hello","payload":{"secret":<secret>}}`, sent within
-/// `helloTimeout`, or it is closed. One client at a time: a second one is closed while the first is
-/// connected; once it has left, a new one may say hello (bridge.js reconnects after iOS reclaims the
-/// sockets of a suspended app). When the client leaves, or the listener fails or is cancelled, it
-/// listens again on the same port.
+/// Each connection starts with a handshake in which the secret only keys HMAC-SHA256 (key: the
+/// secret's UTF-8), so a process that takes the port while the bridge listens again never learns it:
+/// 1. Swift: `{"event":"challenge","payload":{"nonce":<32 random bytes, hex>}}`
+/// 2. Node: `{"event":"hello","payload":{"nonce":<Node's own>,"mac":hex(HMAC("strawverse-node:" + Swift's nonce))}}`,
+///    within `helloTimeout`, or the connection is closed; a wrong mac closes it too.
+/// 3. Swift: `{"event":"welcome","payload":{"mac":hex(HMAC("strawverse-swift:" + Node's nonce))}}`
+/// One client at a time: a second one is closed while the first is connected; once it has left, a
+/// new one may say hello (bridge.js reconnects after iOS reclaims the sockets of a suspended app).
+/// When the client leaves, or the listener fails or is cancelled, it listens again on the same port.
 /// Handlers run on the bridge's serial queue.
 final class Bridge {
     static let shared = Bridge()
 
-    /// Longest line read before hello (a hello is about 100 bytes), so a stranger can't fill memory.
+    /// Longest line read before hello (a hello is about 200 bytes), so a stranger can't fill memory.
     static let maxHelloBytes = 1024
     /// Longest line read from the authenticated client.
     static let maxLineBytes = 64 * 1024 * 1024
@@ -27,6 +32,10 @@ final class Bridge {
     private var port: NWEndpoint.Port?
     private var secret = ""
     private var client: NWConnection?
+    /// Bumped by each `listenAgain()`, so only the newest one keeps retrying.
+    private var listenGeneration = 0
+    /// Failed attempts to listen again in a row.
+    private var failedListens = 0
     private let handlersLock = NSLock()
     private var handlers: [String: (Any?) -> Void] = [:]
     private var prefixHandlers: [String: (String, Any?) -> Void] = [:]
@@ -48,13 +57,7 @@ final class Bridge {
 
     /// Listens on 127.0.0.1 at a port the OS picks. Call once; pass both values to Node.
     func start() throws -> (port: UInt16, secret: String) {
-        var bytes = [UInt8](repeating: 0, count: 32)
-        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        guard status == errSecSuccess else {
-            throw NSError(domain: "Bridge", code: Int(status),
-                          userInfo: [NSLocalizedDescriptionKey: "No random bytes for the bridge secret"])
-        }
-        secret = bytes.map { String(format: "%02x", $0) }.joined()
+        secret = try Self.randomHex(32)
 
         let settled = DispatchSemaphore(value: 0)
         var failure: Error?
@@ -104,7 +107,9 @@ final class Bridge {
     private func makeListener(port: NWEndpoint.Port, settled: @escaping (Error?) -> Void) throws -> NWListener {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: port)
-        parameters.allowLocalEndpointReuse = true
+        // Only to listen again on our port, which the reclaimed listener or its connections may
+        // still hold. The first listener takes a port nothing uses (.any).
+        parameters.allowLocalEndpointReuse = port != .any
         let listener = try NWListener(using: parameters)
         listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
         var isSettled = false
@@ -131,16 +136,26 @@ final class Bridge {
         listenAgain()
     }
 
-    /// On the queue. Replaces the listener with a new one on the same port, retrying a few times.
-    private func listenAgain(attempt: Int = 1) {
+    /// On the queue. Replaces the listener with a new one on the same port, retrying until one is
+    /// ready: 0.1 s, doubling up to 2 s. A newer call ends the retries of an older one, so a late
+    /// retry can't cancel the listener a newer call made.
+    private func listenAgain() {
         guard let port else { return }
+        listenGeneration += 1
+        let generation = listenGeneration
         let old = listener
         listener = nil
         old?.cancel() // its .cancelled is ignored: it is no longer `listener`
         let retry = { [weak self] (error: Error) in
-            print("[bridge] listening again failed (attempt \(attempt)): \(error)")
-            guard attempt < 10 else { return }
-            self?.queue.asyncAfter(deadline: .now() + 1) { self?.listenAgain(attempt: attempt + 1) }
+            guard let self, generation == self.listenGeneration else { return }
+            self.failedListens += 1
+            let attempt = self.failedListens
+            // Every attempt at first, then about once a minute.
+            if attempt <= 10 || attempt % 30 == 0 { print("[bridge] listening again failed (attempt \(attempt)): \(error)") }
+            self.queue.asyncAfter(deadline: .now() + min(0.1 * pow(2, Double(attempt - 1)), 2)) { [weak self] in
+                guard let self, generation == self.listenGeneration else { return }
+                self.listenAgain()
+            }
         }
         #if DEBUG
         if failingListenCount > 0 {
@@ -149,8 +164,9 @@ final class Bridge {
         }
         #endif
         do {
-            listener = try makeListener(port: port) { error in
+            listener = try makeListener(port: port) { [weak self] error in
                 if let error { return retry(error) }
+                self?.failedListens = 0
                 print("[bridge] listening again on 127.0.0.1:\(port.rawValue)")
             }
         } catch {
@@ -162,21 +178,32 @@ final class Bridge {
     func send(_ event: String, _ payload: Any?) {
         queue.async { [self] in
             guard let client else { return print("[bridge] dropped \(event): no client") }
-            let message: [String: Any] = ["event": event, "payload": payload ?? NSNull()]
-            guard JSONSerialization.isValidJSONObject(message),
-                  var line = try? JSONSerialization.data(withJSONObject: message) else {
+            guard let line = Self.line(event, payload) else {
                 return print("[bridge] dropped \(event): payload is not JSON")
             }
-            line.append(0x0A)
             client.send(content: line, completion: .idempotent)
         }
+    }
+
+    /// `{event, payload}` as one JSON line, or nil if the payload is not JSON.
+    private static func line(_ event: String, _ payload: Any?) -> Data? {
+        let message: [String: Any] = ["event": event, "payload": payload ?? NSNull()]
+        guard JSONSerialization.isValidJSONObject(message),
+              var line = try? JSONSerialization.data(withJSONObject: message) else { return nil }
+        line.append(0x0A)
+        return line
     }
 
     private func accept(_ connection: NWConnection) {
         print("[bridge] incoming connection")
         if client != nil { return reject(connection, "a client already connected") }
+        // Fresh for each connection: a recorded hello is worth nothing on the next one.
+        guard let nonce = try? Self.randomHex(32), let challenge = Self.line("challenge", ["nonce": nonce]) else {
+            return reject(connection, "no random bytes for a challenge")
+        }
         connection.start(queue: queue)
-        read(connection, buffer: Data())
+        connection.send(content: challenge, completion: .idempotent)
+        read(connection, buffer: Data(), nonce: nonce)
         queue.asyncAfter(deadline: .now() + helloTimeout) { [weak self] in
             guard let self, connection !== self.client else { return }
             if case .cancelled = connection.state { return }
@@ -184,7 +211,8 @@ final class Bridge {
         }
     }
 
-    private func read(_ connection: NWConnection, buffer: Data) {
+    /// `nonce` is the challenge sent on `connection`.
+    private func read(_ connection: NWConnection, buffer: Data, nonce: String) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
             guard let self else { return connection.cancel() }
             var buffer = buffer
@@ -194,7 +222,7 @@ final class Bridge {
                 let line = Data(buffer[buffer.startIndex..<newline])
                 buffer.removeSubrange(buffer.startIndex...newline)
                 searchFrom = buffer.startIndex
-                guard self.handle(line, from: connection) else { return }
+                guard self.handle(line, from: connection, nonce: nonce) else { return }
             }
             let limit = connection === self.client ? Self.maxLineBytes : Self.maxHelloBytes
             if buffer.count > limit {
@@ -203,19 +231,22 @@ final class Bridge {
             }
             if let error { print("[bridge] connection error: \(error)") }
             if isComplete || error != nil { return self.closed(connection) }
-            self.read(connection, buffer: buffer)
+            self.read(connection, buffer: buffer, nonce: nonce)
         }
     }
 
     /// Returns false once `connection` has been closed.
-    private func handle(_ line: Data, from connection: NWConnection) -> Bool {
+    private func handle(_ line: Data, from connection: NWConnection, nonce: String) -> Bool {
         let message = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any]
         let event = message?["event"] as? String
         let payload = message?["payload"]
 
         guard connection === client else {
-            let given = (payload as? [String: Any])?["secret"] as? String
-            guard event == "hello", let given, Self.constantTimeEqual(given, secret) else {
+            let hello = payload as? [String: Any]
+            guard event == "hello",
+                  let nodeNonce = hello?["nonce"] as? String, Self.isNonce(nodeNonce),
+                  let given = hello?["mac"] as? String, Self.constantTimeEqual(given, mac("strawverse-node:" + nonce)),
+                  let welcome = Self.line("welcome", ["mac": mac("strawverse-swift:" + nodeNonce)]) else {
                 reject(connection, "first line is not a valid hello")
                 return false
             }
@@ -224,6 +255,7 @@ final class Bridge {
                 return false
             }
             client = connection
+            connection.send(content: welcome, completion: .idempotent)
             print("[bridge] client connected")
             return true
         }
@@ -260,6 +292,26 @@ final class Bridge {
             // looks ready while it refuses connections (seen on CI with pid_shutdown_sockets).
             listenAgain()
         }
+    }
+
+    /// hex(HMAC-SHA256(key: the secret's UTF-8, text)).
+    private func mac(_ text: String) -> String {
+        HMAC<SHA256>.authenticationCode(for: Data(text.utf8), using: SymmetricKey(data: Data(secret.utf8)))
+            .map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func isNonce(_ text: String) -> Bool {
+        text.utf8.count == 64 && text.utf8.allSatisfy { Character(Unicode.Scalar($0)).isHexDigit }
+    }
+
+    static func randomHex(_ count: Int) throws -> String {
+        var bytes = [UInt8](repeating: 0, count: count)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        guard status == errSecSuccess else {
+            throw NSError(domain: "Bridge", code: Int(status),
+                          userInfo: [NSLocalizedDescriptionKey: "No random bytes for the bridge"])
+        }
+        return bytes.map { String(format: "%02x", $0) }.joined()
     }
 
     static func constantTimeEqual(_ a: String, _ b: String) -> Bool {

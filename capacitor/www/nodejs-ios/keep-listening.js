@@ -39,10 +39,11 @@ function keepListening(
     const s = current;
     if (timer || !s.listening) return;
     const probe = net.connect({ port, host: "127.0.0.1" });
-    // A slow answer is a busy event loop, not a dead listener: only a refusal counts.
+    // Only a refusal counts: a slow answer is a busy event loop, and EMFILE, ENFILE or
+    // EADDRNOTAVAIL say nothing about the listener.
     probe.setTimeout(probeTimeoutMs, () => probe.destroy());
     probe.on("connect", () => probe.destroy());
-    probe.on("error", (e) => s === current && relisten(`not answering (${e.code || e.message})`));
+    probe.on("error", (e) => e.code === "ECONNREFUSED" && s === current && relisten("not answering (ECONNREFUSED)"));
   }
 
   setInterval(check, tickMs).unref();
