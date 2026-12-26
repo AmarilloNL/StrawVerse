@@ -3,9 +3,10 @@
 // This copies packets into MP4 with Mediabunny, with the same track mapping as backend/utils/ffmpeg/remux.js.
 const fs = require("node:fs");
 const path = require("node:path");
+const { WritableStream } = require("node:stream/web");
 const mb = require("mediabunny");
 
-// A key packet that goes backwards, or jumps forward by more than this, starts a new splice.
+// A jump forward by more than this starts a new splice (see findSplices).
 const JUMP_SEC = 10;
 
 // Downloads carry ISO 639-1 codes; MP4 wants ISO 639-2. Anything else becomes "und".
@@ -111,26 +112,77 @@ function toWebVtt(text) {
   return null;
 }
 
-// Per track: a key packet earlier than any packet before it, or more than JUMP_SEC after the previous end, is
-// splice k. The first track to reach splice k picks the shift that makes it continue at its previous end; the
-// other tracks reuse that shift so audio and video stay aligned, moving later only if it would overlap their own
-// previous packet (the muxer refuses that).
 // Around a splice Mediabunny reports a duration of the whole gap or of 0, so such durations reuse the previous one.
-function shifter(splices, initialOffset) {
-  let offset = initialOffset;
-  let k = 0;
+function durationFixer() {
+  let last = 0;
+  return (duration) => (last = duration > 0 && duration <= JUMP_SEC ? duration : last);
+}
+
+// B-frame reordering moves a delta packet back by far less than this. It is also the tolerance for matching a splice.
+const REORDER_SEC = 1;
+const near = (a, b) => Math.abs(a - b) <= REORDER_SEC;
+
+// Splices are found on the reference track (the first video track) only, in a metadata pass before the copy.
+// A splice is a key packet earlier than any packet before it, a delta packet more than REORDER_SEC earlier, or any
+// packet more than JUMP_SEC after the previous end; its shift makes the track continue at its previous end.
+// Times are relative to the input's start.
+async function findSplices(track, start, signal) {
+  const fixDuration = durationFixer();
+  const splices = [];
+  let shift = 0;
   let maxTs = -Infinity;
   let maxEnd = -Infinity;
-  let lastDuration = 0;
+  let prevRel = null;
+  let index = 0;
+  for await (const packet of new mb.EncodedPacketSink(track).packets(undefined, undefined, { metadataOnly: true })) {
+    if (signal?.aborted) throw abortError();
+    const duration = fixDuration(packet.duration);
+    const rel = packet.timestamp - start;
+    let ts = rel + shift;
+    if (prevRel !== null && (ts < maxTs - (packet.type === "key" ? 0 : REORDER_SEC) || ts - maxEnd > JUMP_SEC)) {
+      shift += maxEnd - ts;
+      ts = maxEnd;
+      splices.push({ index, prevRel, rel, shift });
+    }
+    maxTs = Math.max(maxTs, ts);
+    maxEnd = Math.max(maxEnd, ts + duration);
+    prevRel = rel;
+    index++;
+  }
+  return { splices, end: maxEnd };
+}
+
+// The reference track takes each splice's shift at its packet index. Another track takes it when it makes the
+// same jump (its previous and next timestamps within REORDER_SEC of the reference's, same direction), so audio and
+// video get the same shift; a track without that jump keeps its timeline, gap included. As a last guard, a key
+// packet that would land before an earlier packet (the muxer refuses that) moves to the track's previous end.
+function shifter(isReference, splices, start) {
+  const fixDuration = durationFixer();
+  let shift = 0;
+  let next = 0;
+  let maxTs = -Infinity;
+  let maxEnd = -Infinity;
+  let prevRel = null;
+  let index = 0;
   return (packet) => {
-    const duration = packet.duration > 0 && packet.duration <= JUMP_SEC ? packet.duration : lastDuration;
-    lastDuration = duration;
-    let ts = packet.timestamp + offset;
-    if (packet.type === "key" && maxEnd > -Infinity && (ts < maxTs || ts - maxEnd > JUMP_SEC)) {
-      if (splices[k] === undefined) splices[k] = maxEnd - ts;
-      const delta = Math.max(splices[k++], maxEnd - ts);
-      offset += delta;
-      ts += delta;
+    const duration = fixDuration(packet.duration);
+    const rel = packet.timestamp - start;
+    if (isReference) {
+      if (splices[next]?.index === index) shift = splices[next++].shift;
+    } else if (prevRel !== null && !(rel >= prevRel && rel - prevRel < REORDER_SEC)) {
+      const back = rel < prevRel;
+      const m = splices.findIndex((s, i) => i >= next && near(prevRel, s.prevRel) && near(rel, s.rel) && s.rel < s.prevRel === back);
+      if (m !== -1) {
+        shift = splices[m].shift;
+        next = m + 1;
+      }
+    }
+    prevRel = rel;
+    index++;
+    let ts = rel + shift;
+    if (packet.type === "key" && ts < maxTs) {
+      shift += maxEnd - ts;
+      ts = maxEnd;
     }
     maxTs = Math.max(maxTs, ts);
     maxEnd = Math.max(maxEnd, ts + duration);
@@ -138,11 +190,32 @@ function shifter(splices, initialOffset) {
   };
 }
 
+// A StreamTarget that opens `file` on the first write, so a failure before that creates nothing. close() can repeat.
+function lazyFileTarget(file) {
+  let handle = null;
+  const close = async () => {
+    const h = handle;
+    handle = null;
+    await h?.close();
+  };
+  const writable = new WritableStream({
+    write: async (chunk) => {
+      handle ??= await fs.promises.open(file, "w");
+      await handle.write(chunk.data, 0, chunk.data.byteLength, chunk.position);
+    },
+    close,
+    abort: close,
+  });
+  return { target: new mb.StreamTarget(writable, { chunked: true }), close };
+}
+
 async function jsRemux({ videoInput, audioInput = null, subtitles = [], outputPath, signal = null, onProgress = null }) {
   if (signal?.aborted) throw abortError();
+  // Written next to the output and renamed on success, so a failure never leaves a partial or truncated file.
+  const partPath = `${outputPath}.part`;
   const inputs = [];
   let output = null;
-  let touched = false;
+  let file = null;
   try {
     // As remux.js maps it: -map 0:v -map 0:a?, or -map 0:v -map 1:a:0 with a separate audio file.
     inputs.push(openInput(videoInput));
@@ -163,21 +236,24 @@ async function jsRemux({ videoInput, audioInput = null, subtitles = [], outputPa
       subs.push({ sub, vtt });
     }
 
-    output = new mb.Output({ format: new mb.Mp4OutputFormat(), target: new mb.FilePathTarget(outputPath) });
+    // Each input starts at 0, like ffmpeg without -copyts.
     const copies = [];
-    let total = 0;
     for (const tracks of groups) {
-      // Each input starts at 0, like ffmpeg without -copyts.
-      const { start, end } = await span(tracks);
-      total = Math.max(total, end - start);
-      for (const track of tracks) {
-        const isVideo = track.type === "video";
-        const source = isVideo ? new mb.EncodedVideoPacketSource(track.codec) : new mb.EncodedAudioPacketSource(track.codec);
-        const meta = { languageCode: lang3(track.languageCode) };
-        if (isVideo) output.addVideoTrack(source, meta);
-        else output.addAudioTrack(source, meta);
-        copies.push({ track, source, start });
-      }
+      const { start } = await span(tracks);
+      for (const track of tracks) copies.push({ track, start });
+    }
+    const reference = copies.find((c) => c.track.type === "video");
+    const { splices, end: total } = await findSplices(reference.track, reference.start, signal);
+    if (signal?.aborted) throw abortError();
+
+    file = lazyFileTarget(partPath);
+    output = new mb.Output({ format: new mb.Mp4OutputFormat(), target: file.target });
+    for (const copy of copies) {
+      const isVideo = copy.track.type === "video";
+      copy.source = isVideo ? new mb.EncodedVideoPacketSource(copy.track.codec) : new mb.EncodedAudioPacketSource(copy.track.codec);
+      const meta = { languageCode: lang3(copy.track.languageCode) };
+      if (isVideo) output.addVideoTrack(copy.source, meta);
+      else output.addAudioTrack(copy.source, meta);
     }
     const subSources = subs.map(({ sub, vtt }) => {
       const source = new mb.TextSubtitleSource("webvtt");
@@ -185,7 +261,6 @@ async function jsRemux({ videoInput, audioInput = null, subtitles = [], outputPa
       return { source, vtt };
     });
 
-    touched = true;
     await output.start();
     for (const { source, vtt } of subSources) {
       await source.add(vtt);
@@ -203,36 +278,41 @@ async function jsRemux({ videoInput, audioInput = null, subtitles = [], outputPa
       } catch {}
     };
 
-    const splices = [];
     let videoPackets = 0;
     let audioPackets = 0;
     let durationSec = 0;
     await Promise.all(
       copies.map(async (copy) => {
-        const shift = shifter(splices, -copy.start);
+        const shift = shifter(copy === reference, splices, copy.start);
         const decoderConfig = await copy.track.getDecoderConfig();
         let first = true;
         for await (const packet of new mb.EncodedPacketSink(copy.track).packets()) {
           if (signal?.aborted) throw abortError();
-          if (first && packet.type !== "key") continue; // the muxer needs a key packet first; these can't be decoded
           const { timestamp, duration } = shift(packet);
+          if (first && packet.type !== "key") continue; // the muxer needs a key packet first; these can't be decoded
           await copy.source.add(packet.clone({ timestamp, duration }), first ? { decoderConfig } : undefined);
           first = false;
           if (copy.track.type === "video") videoPackets++;
           else audioPackets++;
           durationSec = Math.max(durationSec, timestamp + duration);
-          if (copy === copies[0]) report(timestamp, false);
+          if (copy === reference) report(timestamp, false);
         }
         copy.source.close();
       }),
     );
     if (signal?.aborted) throw abortError();
     await output.finalize();
+    await file.close();
+    if (signal?.aborted) throw abortError();
+    await fs.promises.rename(partPath, outputPath);
     report(durationSec, true);
     return { durationSec, videoPackets, audioPackets };
   } catch (err) {
     if (output) await output.cancel().catch(() => {});
-    if (touched) await fs.promises.rm(outputPath, { force: true }).catch(() => {});
+    if (file) {
+      await file.close().catch(() => {});
+      await fs.promises.rm(partPath, { force: true }).catch(() => {});
+    }
     throw signal?.aborted ? abortError() : err;
   } finally {
     for (const input of inputs) input.dispose();

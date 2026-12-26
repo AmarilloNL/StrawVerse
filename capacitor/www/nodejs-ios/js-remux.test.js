@@ -15,15 +15,20 @@ function tmpDir(t) {
   return dir;
 }
 
-// Re-reads a file with Mediabunny: packet count, start and end per track.
+// Re-reads a file with Mediabunny: packet count, timestamps and types (decode order), start and end per track.
 async function read(file) {
   const input = new mb.Input({ source: new mb.FilePathSource(file), formats: mb.ALL_FORMATS });
   try {
     const tracks = [];
     for (const track of await input.getTracks()) {
-      let packets = 0;
-      for await (const _ of new mb.EncodedPacketSink(track).packets(undefined, undefined, { metadataOnly: true })) packets++;
-      tracks.push({ type: track.type, packets, start: await track.getFirstTimestamp(), end: await track.computeDuration() });
+      const times = [];
+      const types = [];
+      for await (const p of new mb.EncodedPacketSink(track).packets(undefined, undefined, { metadataOnly: true })) {
+        times.push(p.timestamp);
+        types.push(p.type);
+      }
+      const packets = times.length;
+      tracks.push({ type: track.type, packets, times, types, start: await track.getFirstTimestamp(), end: await track.computeDuration() });
     }
     const start = Math.min(...tracks.map((t) => t.start));
     const end = Math.max(...tracks.map((t) => t.end));
@@ -55,6 +60,61 @@ function handlers(file) {
     const hdlr = child(child(trak, "mdia")[0], "hdlr")[0];
     return buf.toString("latin1", hdlr.start + 8, hdlr.start + 12);
   });
+}
+
+// Packet indexes where a track's timestamps jump back or more than 1 s forward: where a joined chunk starts.
+const jumps = (times) => times.flatMap((t, i) => (i > 0 && (t < times[i - 1] || t - times[i - 1] > 1) ? [i] : []));
+
+// At every chunk start the output keeps the input's audio-vs-video offset, and both tracks end together.
+function assertAligned(src, out) {
+  const [sv, sa, ov, oa] = [src.video[0].times, src.audio[0].times, out.video[0].times, out.audio[0].times];
+  const [jv, ja] = [jumps(sv), jumps(sa)];
+  assert.equal(jv.length, ja.length, "the fixture has the same chunks in both tracks");
+  jv.forEach((iv, k) => {
+    const skew = ov[iv] - oa[ja[k]] - (sv[iv] - sa[ja[k]]);
+    assert.ok(Math.abs(skew) < 0.1, `chunk ${k + 1}: video ${ov[iv]} / audio ${oa[ja[k]]}`);
+  });
+  assert.ok(Math.abs(out.video[0].end - out.audio[0].end) < 0.1, `ends: video ${out.video[0].end} / audio ${out.audio[0].end}`);
+}
+
+// A fixture's packets written as MPEG-TS by Mediabunny (packet copy), `shift` seconds later.
+async function writeTs(file, shift) {
+  const input = new mb.Input({ source: new mb.FilePathSource(file), formats: mb.ALL_FORMATS });
+  const target = new mb.BufferTarget();
+  const output = new mb.Output({ format: new mb.MpegTsOutputFormat(), target });
+  try {
+    const jobs = [];
+    for (const track of await input.getTracks()) {
+      const source = track.type === "video" ? new mb.EncodedVideoPacketSource(track.codec) : new mb.EncodedAudioPacketSource(track.codec);
+      if (track.type === "video") output.addVideoTrack(source);
+      else output.addAudioTrack(source);
+      jobs.push(async () => {
+        const decoderConfig = await track.getDecoderConfig();
+        let first = true;
+        for await (const p of new mb.EncodedPacketSink(track).packets()) {
+          await source.add(p.clone({ timestamp: p.timestamp + shift }), first ? { decoderConfig } : undefined);
+          first = false;
+        }
+        source.close();
+      });
+    }
+    await output.start();
+    await Promise.all(jobs.map((job) => job()));
+    await output.finalize();
+    return Buffer.from(target.buffer);
+  } finally {
+    input.dispose();
+  }
+}
+
+// Byte offset of the TS packet that starts the n-th video PES (stream id 0xE0).
+function videoPesOffset(buf, n) {
+  for (let p = 0, seen = 0; p + 188 <= buf.length; p += 188) {
+    if (!(buf[p + 1] & 0x40)) continue; // payload_unit_start_indicator
+    const start = p + 4 + ((buf[p + 3] >> 4) & 2 ? buf[p + 4] + 1 : 0);
+    if (buf.readUIntBE(start, 3) === 1 && buf[start + 3] === 0xe0 && seen++ === n) return p;
+  }
+  throw new Error("video PES not found");
 }
 
 test("ts to mp4 keeps every packet", async (t) => {
@@ -114,9 +174,84 @@ test("discontinuity is normalised", async (t) => {
     assert.ok(Math.abs(out.duration - sum) < 0.5, `${name}: ${out.duration} vs ${sum}`);
     assert.equal(out.video[0].packets, a.video[0].packets + b.video[0].packets);
     assert.equal(out.audio[0].packets, a.audio[0].packets + b.audio[0].packets);
-    // A/V stay aligned after the splice: both tracks end within 0.1 s of each other, as in the source chunks.
-    assert.ok(Math.abs(out.video[0].end - out.audio[0].end) < 0.1, `${name}: ends ${out.video[0].end} / ${out.audio[0].end}`);
+    assertAligned(await read(joined), out);
   }
+});
+
+test("a gap over 10 s for video but under 10 s for audio stays aligned", async (t) => {
+  const dir = tmpDir(t);
+  const a = await read(fx("bbb-a.ts"));
+  // bbb-a ends at 20.000 (video) and 20.031 (audio). A copy 20.0155 s later starts a 10.0155 s video gap and a
+  // 9.9845 s audio gap; a third copy jumps back.
+  const joined = path.join(dir, "straddle.ts");
+  fs.writeFileSync(joined, Buffer.concat([await writeTs(fx("bbb-a.ts"), 0), await writeTs(fx("bbb-a.ts"), 20.0155), await writeTs(fx("bbb-a.ts"), 0)]));
+  const src = await read(joined);
+  assert.equal(jumps(src.video[0].times).length, 2);
+  const outputPath = path.join(dir, "out.mp4");
+  await jsRemux({ videoInput: joined, outputPath });
+  const out = await read(outputPath);
+  assertAligned(src, out);
+  assert.ok(Math.abs(out.duration - 3 * a.duration) < 0.5, `${out.duration} vs ${3 * a.duration}`);
+});
+
+test("a splice that starts on a delta packet is normalised", async (t) => {
+  const dir = tmpDir(t);
+  const a = await read(fx("bbb-a.ts"));
+  const b = await read(fx("bbb-b.ts"));
+  // bbb-b cut at its second video frame, as if its first TS packets were lost: the chunk starts on a delta packet.
+  const bBytes = fs.readFileSync(fx("bbb-b.ts"));
+  const joined = path.join(dir, "delta.ts");
+  fs.writeFileSync(joined, Buffer.concat([fs.readFileSync(fx("bbb-a.ts")), bBytes.subarray(videoPesOffset(bBytes, 1))]));
+  const src = await read(joined);
+  const [splice] = jumps(src.video[0].times);
+  assert.equal(src.video[0].types[splice], "delta");
+  const outputPath = path.join(dir, "out.mp4");
+  await jsRemux({ videoInput: joined, outputPath });
+  const out = await read(outputPath);
+  assertAligned(src, out);
+  assert.ok(Math.abs(out.duration - (a.duration + b.duration)) < 0.5, `${out.duration} vs ${a.duration + b.duration}`);
+});
+
+test("a failure after the output is set up leaves no file", async (t) => {
+  const outputPath = path.join(tmpDir(t), "out.mp4");
+  const addVideoTrack = mb.Output.prototype.addVideoTrack;
+  mb.Output.prototype.addVideoTrack = () => {
+    throw new Error("simulated unsupported codec");
+  };
+  try {
+    await assert.rejects(jsRemux({ videoInput: fx("bbb-a.ts"), outputPath }), /simulated unsupported codec/);
+  } finally {
+    mb.Output.prototype.addVideoTrack = addVideoTrack;
+  }
+  // Nothing was opened for writing: no output, and no temp file (opening one would have created it).
+  assert.equal(fs.existsSync(outputPath), false);
+  assert.equal(fs.existsSync(`${outputPath}.part`), false);
+});
+
+test("a failed remux leaves an existing output file untouched", async (t) => {
+  const dir = tmpDir(t);
+  const outputPath = path.join(dir, "out.mp4");
+  fs.writeFileSync(outputPath, "earlier download");
+  const garbage = path.join(dir, "garbage.ts");
+  fs.writeFileSync(garbage, Buffer.alloc(4096, 7));
+
+  const addVideoTrack = mb.Output.prototype.addVideoTrack;
+  mb.Output.prototype.addVideoTrack = () => {
+    throw new Error("simulated unsupported codec");
+  };
+  try {
+    await assert.rejects(jsRemux({ videoInput: fx("bbb-a.ts"), outputPath }));
+  } finally {
+    mb.Output.prototype.addVideoTrack = addVideoTrack;
+  }
+  await assert.rejects(jsRemux({ videoInput: garbage, outputPath }));
+  const controller = new AbortController();
+  await assert.rejects(
+    jsRemux({ videoInput: fx("bbb-a.ts"), outputPath, signal: controller.signal, onProgress: (p) => p.percent >= 50 && controller.abort() }),
+    (err) => err.code === "ABORTED",
+  );
+  assert.equal(fs.readFileSync(outputPath, "utf8"), "earlier download");
+  assert.equal(fs.existsSync(`${outputPath}.part`), false);
 });
 
 test("srt and vtt subtitles are muxed as webvtt", async (t) => {
@@ -163,6 +298,21 @@ test("abort stops and leaves no output file", async (t) => {
   early.abort();
   await assert.rejects(jsRemux({ videoInput: fx("bbb-a.ts"), outputPath, signal: early.signal }), (err) => err.code === "ABORTED");
   assert.equal(fs.existsSync(outputPath), false);
+
+  // Aborted while the file is being finalized.
+  const late = new AbortController();
+  const finalize = mb.Output.prototype.finalize;
+  mb.Output.prototype.finalize = async function () {
+    late.abort();
+    return finalize.call(this);
+  };
+  try {
+    await assert.rejects(jsRemux({ videoInput: fx("bbb-a.ts"), outputPath, signal: late.signal }), (err) => err.code === "ABORTED");
+  } finally {
+    mb.Output.prototype.finalize = finalize;
+  }
+  assert.equal(fs.existsSync(outputPath), false);
+  assert.equal(fs.existsSync(`${outputPath}.part`), false);
 });
 
 test("progress reaches 100", async (t) => {
