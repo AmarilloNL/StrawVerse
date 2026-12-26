@@ -18,9 +18,11 @@ try {
     "--platform=node",
     "--target=node18",
     // Android gets `bridge` from capacitor-nodejs at run time; iOS bundles the loopback shim.
-    process.argv.includes("--ios")
-      ? "--alias:bridge=../nodejs-ios/bridge.js"
-      : "--external:bridge",
+    // iOS also leaves out `electron`: its index.js runs spawnSync to download Electron when
+    // path.txt is missing, which blocks Node on iOS. Every require("electron") is in a try.
+    ...(process.argv.includes("--ios")
+      ? ["--alias:bridge=../nodejs-ios/bridge.js", "--external:electron"]
+      : ["--external:bridge"]),
     "--outfile=main.bundle.js",
   ].join(" ");
 

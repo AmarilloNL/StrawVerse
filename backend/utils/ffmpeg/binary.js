@@ -282,6 +282,8 @@ async function resolveFfmpegBinary({
   platform = process.platform,
   android = isAndroidRuntime(),
 } = {}) {
+  // The iOS app ships no FFmpeg and can't spawn processes.
+  if (platform === "ios") throw new Error("FFmpeg is not available on iOS yet");
   if (!forceRefresh && cachedBinary && cachedBinary.path) {
     if (cachedBinary.source === "fallback" || fsImpl.existsSync(cachedBinary.path)) {
       return cachedBinary;

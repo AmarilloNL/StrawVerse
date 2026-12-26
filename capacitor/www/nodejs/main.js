@@ -54,6 +54,23 @@ if (typeof globalThis.Intl === "undefined" || typeof Intl === "undefined") {
   if (typeof global !== "undefined") global.Intl = _Intl;
 }
 
+const isIOS = process.platform === "ios";
+let iosServerReady = false;
+// nodejs-mobile on iOS has no WebAssembly, which Node's own fetch (undici) needs.
+if (isIOS && typeof WebAssembly === "undefined") {
+  require("../nodejs-ios/fetch-shim").installFetch(globalThis);
+}
+
+// iOS: until the server is up, a crash goes to the start page as boot-error. The bridge is
+// required here rather than read from `channel`, so this works even if main.js threw before that.
+function sendIosBootError(err) {
+  try {
+    require("bridge").channel.send("boot-error", {
+      message: String(err?.message || err),
+    });
+  } catch (_) {}
+}
+
 if (!process.env.NODEJS_MOBILE_DATA_DIR && process.env.DATADIR) {
   process.env.NODEJS_MOBILE_DATA_DIR = process.env.DATADIR;
 }
@@ -73,7 +90,7 @@ const Module = require("module");
 const path = require("path");
 const fs = require("fs");
 const os = require("os");
-os.homedir = () => "/data/data/app.strawverse.android/files";
+if (!isIOS) os.homedir = () => "/data/data/app.strawverse.android/files";
 
 process.on("uncaughtException", (err) => {
   if (err && (err.code === "EIO" || err.code === "EPIPE")) return;
@@ -81,6 +98,7 @@ process.on("uncaughtException", (err) => {
     "[android-node fatal] UncaughtException:",
     err?.stack || err?.message || err,
   );
+  if (isIOS && !iosServerReady) sendIosBootError(err);
 });
 
 process.on("unhandledRejection", (reason) => {
@@ -175,6 +193,8 @@ try {
 } catch (_) {
   channel = null;
 }
+// iOS: the app container's home isn't writable; the data folder is.
+if (isIOS && getDataPath) os.homedir = getDataPath;
 
 function applyDefaultPaths() {
   let base = null;
@@ -237,12 +257,15 @@ async function boot() {
   booted = true;
 
   applyDefaultPaths();
-  process.env.PLATFORM = "android";
+  process.env.PLATFORM = isIOS ? "ios" : "android";
 
-  global.__sendToNative = (channelName, data) => {
-    broadcast(channelName, data);
-    if (channel) channel.send(channelName, data);
-  };
+  // Android's native side follows these events (download foreground service); iOS has no use for them.
+  if (!isIOS) {
+    global.__sendToNative = (channelName, data) => {
+      broadcast(channelName, data);
+      if (channel) channel.send(channelName, data);
+    };
+  }
 
   global.PORT = PORT;
 
@@ -266,12 +289,18 @@ async function boot() {
 
   const { logger } = require("../../../backend/utils/AppLogger");
   logger.info(
-    "[android] Booting StrawVerse backend (sqlite backend: native Java bridge)",
+    isIOS
+      ? "[ios] Booting StrawVerse backend (sqlite backend: Swift bridge)"
+      : "[android] Booting StrawVerse backend (sqlite backend: native Java bridge)",
   );
 
   const { initDatabase, run } = require("../../../backend/utils/db");
   await initDatabase();
-  logger.info("[android] Database initialized via Java bridge");
+  logger.info(
+    isIOS
+      ? "[ios] Database initialized via Swift bridge"
+      : "[android] Database initialized via Java bridge",
+  );
 
   try {
     await run(
@@ -367,6 +396,9 @@ async function boot() {
           body: config.data || null,
         });
       });
+
+    // iOS has no native-request handler in the page: requests go out from Node directly.
+    if (isIOS) global.sendNativeRequest = undefined;
 
     if (channel) {
       channel.addListener("native-response", (data) => {
@@ -703,6 +735,14 @@ async function boot() {
         activeBypasses.delete(domain);
     }
   };
+  if (isIOS) {
+    // Android solves the Cloudflare check in a native WebView; iOS has none yet.
+    global.cloudflarebypass = async () => {
+      throw new Error(
+        "This source needs a Cloudflare check, which the iOS app does not support yet",
+      );
+    };
+  }
 
   const express = require("express");
   const appExpress = express();
@@ -740,6 +780,7 @@ async function boot() {
   const isAllowedOrigin = (origin) => {
     if (!origin) return true;
     return (
+      (isIOS && origin === "capacitor://localhost") ||
       origin === "http://localhost" ||
       origin === "http://127.0.0.1" ||
       origin === `http://localhost:${PORT}` ||
@@ -949,6 +990,18 @@ async function boot() {
       if (numL < numC) return false;
     }
     return false;
+  }
+
+  if (isIOS) {
+    // APK updates are Android only.
+    router.use(
+      ["/api/update/check", "/api/update/download", "/api/update/install"],
+      (_req, res) =>
+        res.json({
+          ok: true,
+          result: { success: false, error: "Updates are not available on iOS" },
+        }),
+    );
   }
 
   router.get("/api/update/check", async (req, res) => {
@@ -1191,6 +1244,12 @@ async function boot() {
   });
 
   router.post("/api/cf-bypass", async (req, res) => {
+    if (isIOS) {
+      return res.json({
+        ok: true,
+        result: { ok: false, success: false, reason: "unsupported" },
+      });
+    }
     try {
       const [targetUrl, referer, userAgent] = req.body.args || [];
       if (!targetUrl)
@@ -1614,7 +1673,10 @@ async function boot() {
   appExpress.use(routes);
 
   appExpress.listen(PORT, "0.0.0.0", () => {
-    logger.info(`[android] Express listening on port ${PORT} (0.0.0.0)`);
+    logger.info(
+      `[${isIOS ? "ios" : "android"}] Express listening on port ${PORT} (0.0.0.0)`,
+    );
+    iosServerReady = true;
     if (channel) channel.send("server-ready", { port: PORT });
   });
 
