@@ -534,6 +534,43 @@ jobs:
           path: walkthrough/walkthrough.mp4
           if-no-files-found: ignore
 
+  # The JS remux unit tests. The nodejs-ios ones run on the Node that nodejs-mobile ships (v18.20.4),
+  # also with --jitless as in the app. On Linux: no Simulator needed.
+  js-remux-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            electron/package-lock.json
+            capacitor/package-lock.json
+
+      # The backend's packages live in electron/, Mediabunny in capacitor/
+      - name: Install dependencies
+        run: |
+          (cd electron && npm ci --ignore-scripts)
+          (cd capacitor && npm ci --ignore-scripts)
+
+      # Node 24: the backend requires ESM-only packages (got), which Node 18 can only load from the app's bundle
+      - name: remuxMedia iOS branch (remux.ios.test.js)
+        run: node --require ./backend/utils/testSetup.js --test backend/utils/ffmpeg/remux.ios.test.js
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 18.20.4
+
+      - name: JS remux unit tests (Node 18, --jitless)
+        run: |
+          node --version
+          tests="capacitor/www/nodejs-ios/js-remux.test.js capacitor/www/nodejs-ios/js-remux-worker.test.js capacitor/www/nodejs-ios/no-icu-text-decoder.test.js"
+          node --test $tests
+          node --jitless --test $tests
+
   # Guards that the iOS work leaves the Android build unchanged.
   android:
     runs-on: ubuntu-latest
