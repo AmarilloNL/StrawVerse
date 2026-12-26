@@ -109,13 +109,14 @@ jobs:
         run: |
           xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug \
             -destination "id=${{ steps.sim.outputs.udid }},arch=$(uname -m)" -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO test > "$GITHUB_WORKSPACE/logs/xcodebuild-test.log" 2>&1 \
+            CODE_SIGNING_ALLOWED=NO -only-testing:AppTests test > "$GITHUB_WORKSPACE/logs/xcodebuild-test.log" 2>&1 \
             && status=0 || status=$?
           grep -E "Test Case|Executed|error:|\*\* TEST" "$GITHUB_WORKSPACE/logs/xcodebuild-test.log" || tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-test.log"
           exit $status
 
       # Runs even when the unit tests failed, so their failure doesn't hide the app's own log.
       - name: Run in the Simulator
+        id: run
         if: always() && steps.build.outcome == 'success'
         env:
           UDID: ${{ steps.sim.outputs.udid }}
@@ -132,12 +133,14 @@ jobs:
             "$UDID" "$bundle_id"
           # The backend takes ~15 s to come up in the Simulator, the UI some more after that.
           # A boot-error reaching the page (Capacitor logs it as TO JS) also ends the wait.
+          listening=no
           for _ in $(seq 120); do
-            grep -qE 'Express listening|TO JS \{"args":\[\{"message"' logs/app-stdout.log 2>/dev/null && break
+            grep -q 'Express listening' logs/app-stdout.log 2>/dev/null && { listening=yes; break; }
+            grep -qE 'TO JS \{"args":\[\{"message"' logs/app-stdout.log 2>/dev/null && break
             sleep 1
           done
           sleep 30
-          xcrun simctl io "$UDID" screenshot screenshots/start.png
+          xcrun simctl io "$UDID" screenshot screenshots/home.png
           echo "--- app stdout/stderr"
           cat logs/app-stdout.log logs/app-stderr.log
           echo "--- bridge listener (must be 127.0.0.1 only)"
@@ -146,6 +149,134 @@ jobs:
           xcrun simctl spawn "$UDID" launchctl list \
             | awk -v id="$bundle_id" 'index($3, id) && $1 ~ /^[0-9]+$/ { print; found = 1 } END { exit !found }' \
             || { echo "::error::The app is no longer running"; exit 1; }
+          [ "$listening" = yes ] || { echo "::error::The backend never logged Express listening"; exit 1; }
+
+      # Talks to the app's backend from the runner: the Simulator shares the Mac's loopback.
+      # Logs HTTP status codes and counts only, never response bodies.
+      - name: Search, background and relaunch through the backend API
+        id: api
+        if: always() && steps.run.outcome == 'success'
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+          SIMCTL_CHILD_NSUnbufferedIO: "YES"
+        run: |
+          base=http://127.0.0.1:9545
+          bundle_id=app.strawverse.ios
+          body="$RUNNER_TEMP/api-body.json"
+          fail() { echo "::error::$1"; exit 1; }
+          # Prints the HTTP status (000 when there is no answer); the body goes to $body
+          api() { : > "$body"; curl -s -o "$body" -w '%{http_code}' --max-time 90 -H 'Content-Type: application/json' "$@" || true; }
+          # Evaluates a Python expression over the parsed body as d; ? when the body is not JSON
+          field() { python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$body" "$1" 2> /dev/null || echo "?"; }
+          app_pid() {
+            xcrun simctl spawn "$UDID" launchctl list | awk -v id="$bundle_id" 'index($3, id) && $1 ~ /^[0-9]+$/ { print $1 }'
+          }
+          wait_health() {
+            local end=$((SECONDS + 120))
+            until [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$base/health")" = 200 ]; do
+              [ $SECONDS -lt $end ] || fail "/health did not answer within 120 s ($1)"
+              sleep 2
+            done
+            echo "health ($1): 200"
+          }
+          # The extension is found on disk, the tag is read back from the database.
+          check_state() {
+            local status count tag
+            status=$(api "$base/api/search-all/Anime?listOnly=1")
+            count=$(field 'sum(p.split("/")[-1].lower() == "anikoto" for p in d.get("providers", []))')
+            echo "installed extension listed ($1): HTTP $status, $count"
+            [ "$status" = 200 ] && [ "$count" -ge 1 ] || fail "The installed extension is not listed ($1)"
+            status=$(api "$base/api/local/tags/view/Anime")
+            tag=$(field '"CI check" in d')
+            echo "saved tag read from the database ($1): HTTP $status, $tag"
+            [ "$status" = 200 ] && [ "$tag" = True ] || fail "The saved tag did not come back from the database ($1)"
+          }
+
+          wait_health "first launch"
+
+          # anikoto: its search page answers without a Cloudflare check (pahe needs DDoS-Guard cookies)
+          status=$(api -X POST -d '{"args":["add","Anime","anikoto","TheYogMehta"]}' "$base/api/extensions")
+          result=$(field 'd.get("result", {}).get("type")')
+          echo "install anikoto: HTTP $status, $result"
+          [ "$status" = 200 ] && [ "$result" = success ] \
+            || fail "Installing the extension failed: $(field 'd.get("result", {}).get("title")')"
+
+          status=$(api -X POST -d '{"type":"Anime","tag":"CI check"}' "$base/api/local/tags/create")
+          echo "save a tag: HTTP $status"
+          [ "$status" = 200 ] || fail "Saving a tag failed"
+
+          # The same request the Discover page sends; the keyword goes in the body, not the URL
+          status=$(api -X POST -d '{"keyword":"Cowboy Bebop"}' "$base/api/list/Anime/provider")
+          count=$(field 'len(d.get("results") or [])')
+          echo "search: HTTP $status, $count results"
+          [ "$status" = 200 ] && [ "$count" -ge 1 ] || fail "The search returned no results"
+          check_state "after install"
+
+          echo "--- background/foreground"
+          pid=$(app_pid)
+          xcrun simctl launch "$UDID" com.apple.Preferences > /dev/null
+          sleep 30
+          xcrun simctl launch "$UDID" "$bundle_id" > /dev/null
+          sleep 5
+          [ -n "$pid" ] && [ "$(app_pid)" = "$pid" ] || fail "The app was restarted instead of resumed"
+          echo "same process after the cycle"
+          wait_health "after background/foreground"
+          check_state "after background/foreground"
+
+          echo "--- relaunch"
+          xcrun simctl terminate "$UDID" "$bundle_id"
+          xcrun simctl launch --stdout="$PWD/logs/app-stdout-relaunch.log" --stderr="$PWD/logs/app-stderr-relaunch.log" \
+            "$UDID" "$bundle_id" > /dev/null
+          [ "$(app_pid)" != "$pid" ] || fail "The app did not restart"
+          wait_health "relaunch"
+          check_state "relaunch"
+
+      # The app is installed with the extension in place; the test launches it again.
+      - name: UI test (AppUITests)
+        if: always() && steps.api.outcome == 'success'
+        working-directory: capacitor/ios/App
+        run: |
+          xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug \
+            -destination "id=${{ steps.sim.outputs.udid }},arch=$(uname -m)" -derivedDataPath build \
+            -resultBundlePath "$RUNNER_TEMP/AppUITests.xcresult" \
+            CODE_SIGNING_ALLOWED=NO -only-testing:AppUITests test > "$GITHUB_WORKSPACE/logs/xcodebuild-uitest.log" 2>&1 \
+            && status=0 || status=$?
+          grep -E "Test Case|Executed|error:|\*\* TEST" "$GITHUB_WORKSPACE/logs/xcodebuild-uitest.log" || tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-uitest.log"
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/AppUITests.xcresult" --output-path "$RUNNER_TEMP/attachments" \
+            && python3 -c '
+          import json, shutil, sys
+          src, dst = sys.argv[1], sys.argv[2]
+          for test in json.load(open(src + "/manifest.json")):
+              for a in test["attachments"]:
+                  shutil.copy(src + "/" + a["exportedFileName"], dst + "/xcuitest-" + a["suggestedHumanReadableName"])
+          ' "$RUNNER_TEMP/attachments" "$GITHUB_WORKSPACE/screenshots" || true
+          ls "$GITHUB_WORKSPACE/screenshots"
+          exit $status
+
+      # Device build of the same app; CODE_SIGNING_ALLOWED=NO makes it installable only after re-signing.
+      - name: Unsigned IPA (Release, iphoneos)
+        if: always() && steps.build.outcome == 'success'
+        working-directory: capacitor/ios/App
+        run: |
+          xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO build > "$GITHUB_WORKSPACE/logs/xcodebuild-release.log" 2>&1 \
+            || { tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-release.log"; exit 1; }
+          tail -n 5 "$GITHUB_WORKSPACE/logs/xcodebuild-release.log"
+          app=build/Build/Products/Release-iphoneos/App.app
+          lipo -info "$app/App" "$app/Frameworks/NodeMobile.framework/NodeMobile"
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$app" "$RUNNER_TEMP/ipa/Payload/"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry "$GITHUB_WORKSPACE/StrawVerse-ios-unsigned.ipa" Payload)
+          ls -l "$GITHUB_WORKSPACE/StrawVerse-ios-unsigned.ipa"
+
+      - name: Upload the IPA
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-ipa
+          path: StrawVerse-ios-unsigned.ipa
+          if-no-files-found: ignore
 
       # Separate from the launch step so the log survives a failed launch.
       - name: Collect the system log
@@ -154,7 +285,7 @@ jobs:
           UDID: ${{ steps.sim.outputs.udid }}
         run: |
           mkdir -p logs
-          xcrun simctl spawn "$UDID" log show --last 10m --style compact \
+          xcrun simctl spawn "$UDID" log show --last 40m --style compact \
             --predicate 'process == "App"' > logs/app-oslog.log || true
           cp ~/Library/Logs/DiagnosticReports/App-*.ips logs/ 2>/dev/null || true
           grep -iE 'node|crash|fatal' logs/app-oslog.log | tail -n 50 || true
