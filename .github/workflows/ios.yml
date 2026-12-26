@@ -559,9 +559,18 @@ jobs:
           (cd electron && npm ci --ignore-scripts)
           (cd capacitor && npm ci --ignore-scripts)
 
-      # Node 24: the backend requires ESM-only packages (got), which Node 18 can only load from the app's bundle
-      - name: remuxMedia iOS branch (remux.ios.test.js)
-        run: node --require ./backend/utils/testSetup.js --test backend/utils/ffmpeg/remux.ios.test.js
+      # Node 24: the backend requires ESM-only packages (got), which Node 18 can only load from the app's bundle.
+      # The pass count must match the file's tests: a load error the backend's fatal handlers swallow
+      # would otherwise report ok with fewer tests.
+      - name: remuxMedia iOS branch (remux.ios.test.js, with and without --jitless)
+        run: |
+          file=backend/utils/ffmpeg/remux.ios.test.js
+          expected=$(grep -cE '^test\(' "$file")
+          for jit in "" --jitless; do
+            node $jit --require ./backend/utils/testSetup.js --test --test-reporter=spec "$file" | tee "$RUNNER_TEMP/remux-ios.txt"
+            grep -qx "ℹ pass $expected" "$RUNNER_TEMP/remux-ios.txt" \
+              || { echo "::error::remux.ios.test.js ${jit:-(JIT)}: expected $expected passing tests"; exit 1; }
+          done
 
       - uses: actions/setup-node@v7
         with:
