@@ -183,4 +183,22 @@ final class DatabaseBridgeTests: XCTestCase {
         XCTAssertTrue(try error("db-query-all", ["db": "main", "sql": "SELECT * FROM missing", "params": []]).contains("no such table"))
         XCTAssertEqual(try error("db-bogus"), "Unknown db event: db-bogus")
     }
+
+    func testTextKeepsEmbeddedNul() throws {
+        try initDatabases()
+        try result("db-exec", ["db": "main", "sql": "CREATE TABLE t (s TEXT)"])
+        let value = "a\u{0000}b"
+        try result("db-run", ["db": "main", "sql": "INSERT INTO t VALUES (?)", "params": [value]])
+        let row = try result("db-query-one", ["db": "main", "sql": "SELECT s, length(CAST(s AS BLOB)) AS n FROM t WHERE s = ?", "params": [value]])["row"] as? [String: Any]
+        XCTAssertEqual(row?["n"] as? Int, 3, "all three bytes must be stored")
+        XCTAssertEqual(row?["s"] as? String, value, "the text must come back whole")
+    }
+
+    func testRunBindsNumbersAsNumbers() throws {
+        try initDatabases()
+        try result("db-exec", ["db": "main", "sql": "CREATE TABLE u (x)"]) // no type: values keep their own
+        try result("db-run", ["db": "main", "sql": "INSERT INTO u VALUES (?), (?)", "params": [5, 1.5]])
+        let rows = try result("db-query-all", ["db": "main", "sql": "SELECT typeof(x) AS k FROM u ORDER BY rowid", "params": []])["rows"] as? [[String: Any]]
+        XCTAssertEqual(rows?.compactMap { $0["k"] as? String }, ["integer", "real"])
+    }
 }
