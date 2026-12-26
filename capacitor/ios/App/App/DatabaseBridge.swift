@@ -138,6 +138,10 @@ final class DatabaseBridge {
                 throw Failure(message: db.map { String(cString: sqlite3_errmsg($0)) } ?? "out of memory", code: status)
             }
             try exec(opened, "PRAGMA journal_mode=WAL") // Java: enableWriteAheadLogging()
+            // Android's SQLiteDatabase always adds this table. db.js skips every mapping statement
+            // while mapping.db has no table at all, so without it the mapping tables never get made.
+            // Only the table: a row would count in total_changes, which db-batch-run reports.
+            try exec(opened, "CREATE TABLE IF NOT EXISTS android_metadata (locale TEXT)")
         } catch {
             sqlite3_close(db)
             let failure = error as? Failure ?? Failure(message: error.localizedDescription)

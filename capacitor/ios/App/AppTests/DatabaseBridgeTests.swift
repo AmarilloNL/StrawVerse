@@ -159,9 +159,10 @@ final class DatabaseBridgeTests: XCTestCase {
         try result("db-exec", ["db": "mapping", "sql": "CREATE TABLE only_mapping (x)"])
         let tables = "SELECT name FROM sqlite_master WHERE type='table'"
         let mapping = try result("db-query-all", ["db": "mapping", "sql": tables, "params": []])["rows"] as? [[String: Any]]
-        XCTAssertEqual(mapping?.compactMap { $0["name"] as? String }, ["only_mapping"])
+        // android_metadata: Android's SQLiteDatabase makes it in every database, and db.js relies on it.
+        XCTAssertEqual(mapping?.compactMap { $0["name"] as? String }, ["android_metadata", "only_mapping"])
         let main = try result("db-query-all", ["db": "main", "sql": tables, "params": []])["rows"] as? [[String: Any]]
-        XCTAssertEqual(main?.count, 0)
+        XCTAssertEqual(main?.compactMap { $0["name"] as? String }, ["android_metadata"])
     }
 
     func testCloseAndOpenKeepData() throws {
