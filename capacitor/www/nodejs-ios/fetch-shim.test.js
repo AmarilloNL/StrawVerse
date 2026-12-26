@@ -116,3 +116,16 @@ test("non-2xx sets ok=false", async () => {
   assert.equal(res.statusText, "Not Found");
   assert.equal(await res.text(), "missing");
 });
+
+test("gives up like a network failure when the server goes quiet", async () => {
+  const quick = {};
+  installFetch(quick, { timeoutMs: 100 });
+  const started = Date.now();
+  await assert.rejects(quick.fetch(`${base}/slow`), (err) => {
+    assert.ok(err instanceof TypeError);
+    assert.equal(err.message, "fetch failed");
+    assert.equal(err.cause?.code, "ETIMEDOUT");
+    return true;
+  });
+  assert.ok(Date.now() - started < 1500);
+});

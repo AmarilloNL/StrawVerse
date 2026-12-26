@@ -7,6 +7,8 @@ const https = require("https");
 const zlib = require("zlib");
 
 const MAX_REDIRECTS = 10;
+// undici gives up after 300 s without headers or body data; same here for a quiet socket.
+const DEFAULT_TIMEOUT_MS = 300_000;
 
 function abortError() {
   return typeof DOMException === "function"
@@ -72,7 +74,7 @@ function decode(buffer, encoding) {
 }
 
 // One HTTP exchange, no redirects. Resolves { res, buffer }.
-function exchange(url, method, headers, body, signal) {
+function exchange(url, method, headers, body, signal, timeoutMs) {
   return new Promise((resolve, reject) => {
     const lib = url.protocol === "https:" ? https : url.protocol === "http:" ? http : null;
     if (!lib) return reject(fetchFailed(new Error(`unsupported protocol ${url.protocol}`)));
@@ -81,6 +83,9 @@ function exchange(url, method, headers, body, signal) {
     const sendHeaders = { ...headers };
     if (body) sendHeaders["content-length"] = String(body.length);
     const req = lib.request(url, { method, headers: sendHeaders });
+    req.setTimeout(timeoutMs, () =>
+      req.destroy(Object.assign(new Error("request timed out"), { code: "ETIMEDOUT" })),
+    );
     const onAbort = () => {
       req.destroy();
       reject(abortError());
@@ -112,7 +117,7 @@ function exchange(url, method, headers, body, signal) {
   });
 }
 
-async function fetch(input, init = {}) {
+async function fetch(input, init = {}, timeoutMs = DEFAULT_TIMEOUT_MS) {
   let url;
   try {
     url = new URL(String(input?.url ?? input));
@@ -125,7 +130,7 @@ async function fetch(input, init = {}) {
   const redirect = init.redirect || "follow";
 
   for (let redirects = 0; ; redirects++) {
-    const { res, buffer } = await exchange(url, method, headers, body, init.signal);
+    const { res, buffer } = await exchange(url, method, headers, body, init.signal, timeoutMs);
     const status = res.statusCode;
     const location = res.headers.location;
     if (redirect !== "manual" && [301, 302, 303, 307, 308].includes(status) && location) {
@@ -158,8 +163,8 @@ async function fetch(input, init = {}) {
   }
 }
 
-function installFetch(target) {
-  target.fetch = fetch;
+function installFetch(target, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  target.fetch = (input, init) => fetch(input, init, timeoutMs);
 }
 
 module.exports = { installFetch };
