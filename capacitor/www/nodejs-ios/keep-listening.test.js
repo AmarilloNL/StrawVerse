@@ -139,3 +139,25 @@ test("a probe that times out does not count as a dead listener", async (t) => {
   assert.equal(first.listening, true);
   assert.equal(servers.length, 1);
 });
+
+// Only a refused connect means the listener is gone; running out of descriptors or addresses
+// says nothing about Express, and closing it then would take a working server down.
+test("a probe that fails for another reason than a refusal does not count as a dead listener", async (t) => {
+  const port = await freePort();
+  const { listen, servers } = listener(t, port);
+  const first = listen();
+  await once(first, "listening");
+  const { check } = keepListening(first, listen, { port, retryMs: 10, log: quiet });
+  let code;
+  t.mock.method(net, "connect", () => {
+    const probe = Object.assign(new EventEmitter(), { setTimeout() {}, destroy() {} });
+    process.nextTick(() => probe.emit("error", Object.assign(new Error(`connect ${code}`), { code })));
+    return probe;
+  });
+  for (code of ["EMFILE", "ENFILE", "EADDRNOTAVAIL"]) {
+    check();
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(first.listening, true);
+  assert.equal(servers.length, 1);
+});

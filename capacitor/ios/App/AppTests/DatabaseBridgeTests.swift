@@ -17,7 +17,7 @@ final class DatabaseBridgeTests: XCTestCase {
             let bridge = Bridge()
             let (port, secret) = try bridge.start()
             let client = LineClient(port: port)
-            client.send(["event": "hello", "payload": ["secret": secret]])
+            try client.handshake(secret: secret)
             Self.link = (bridge, client)
         }
         let link = try XCTUnwrap(Self.link)

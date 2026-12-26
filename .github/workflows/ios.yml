@@ -232,9 +232,17 @@ jobs:
           # What iOS may do to a suspended app (Apple TN2277): XNU's pid_shutdown_sockets, level
           # DISCONNECT_ALL (2), defuncts every socket of the process. Bridge and Express must come back.
           echo "--- socket reclaim"
+          # Bridge and Express sockets of the app: kernel address, fd, name, state
+          sockets() { lsof -nP -a -p "$pid" -iTCP | awk '$9 ~ /127\.0\.0\.1|:9545/ { print $6, $4, $9, $10 }' || true; }
           xcrun simctl launch "$UDID" com.apple.Preferences > /dev/null
           sleep 10
-          lsof -nP -a -p "$pid" -iTCP | awk '$9 ~ /127\.0\.0\.1|:9545/ { print $8, $9, $10 }' || true
+          # Stopped from just before the reclaim until its result is read, as iOS suspends an app,
+          # so the app can't replace a socket in between and make a no-op reclaim look like one.
+          sudo kill -STOP "$pid"
+          before=$(sockets)
+          echo "$before"
+          echo "$before" | awk '$3 ~ /^127\.0\.0\.1:[0-9]+$/ && $4 == "(LISTEN)" { b = 1 } $3 ~ /:9545$/ && $4 == "(LISTEN)" { e = 1 } END { exit !(b && e) }' \
+            || fail "Before the reclaim: no bridge and Express listener to reclaim"
           sudo python3 -c '
           import ctypes, os, sys
           libc = ctypes.CDLL(None, use_errno=True)
@@ -244,7 +252,14 @@ jobs:
               sys.exit("pid_shutdown_sockets failed: " + os.strerror(ctypes.get_errno()))
           ' "$pid" || fail "Could not reclaim the app's sockets"
           echo "sockets after the reclaim:"
-          lsof -nP -a -p "$pid" -iTCP | awk '$9 ~ /127\.0\.0\.1|:9545/ { print $8, $9, $10 }' || true
+          after=$(sockets)
+          sudo kill -CONT "$pid"
+          echo "$after"
+          # A listener or link that is still the same socket in the same state was not reclaimed,
+          # and the recovery below would prove nothing.
+          kept=$(awk 'NR == FNR { if ($4 == "(LISTEN)" || $4 == "(ESTABLISHED)") was[$0] = 1; next } $0 in was' \
+            <(echo "$before") <(echo "$after"))
+          [ -z "$kept" ] || fail "The reclaim left these sockets as they were: $kept"
           xcrun simctl launch "$UDID" "$bundle_id" > /dev/null
           sleep 5
           [ "$(app_pid)" = "$pid" ] || fail "The app was restarted instead of resumed (reclaim)"

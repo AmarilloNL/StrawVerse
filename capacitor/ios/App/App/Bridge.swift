@@ -78,6 +78,15 @@ final class Bridge {
     /// The listener now in use (for tests).
     var currentListener: NWListener? { queue.sync { listener } }
 
+    #if DEBUG
+    /// Tests only: this many coming attempts to listen again fail as if the port were taken.
+    var failingListens: Int {
+        get { queue.sync { failingListenCount } }
+        set { queue.sync { failingListenCount = newValue } }
+    }
+    private var failingListenCount = 0
+    #endif
+
     /// Listens again if the listener has failed, was cancelled or could not be made again.
     /// Called when the app comes to the foreground; does nothing before `start()`.
     func restartIfNeeded() {
@@ -133,6 +142,12 @@ final class Bridge {
             guard attempt < 10 else { return }
             self?.queue.asyncAfter(deadline: .now() + 1) { self?.listenAgain(attempt: attempt + 1) }
         }
+        #if DEBUG
+        if failingListenCount > 0 {
+            failingListenCount -= 1
+            return retry(NWError.posix(.EADDRINUSE))
+        }
+        #endif
         do {
             listener = try makeListener(port: port) { error in
                 if let error { return retry(error) }
