@@ -309,12 +309,31 @@ jobs:
         if: always() && steps.api.outcome == 'success'
         timeout-minutes: 20
         working-directory: capacitor/ios/App
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
         run: |
+          # Built first, so the walkthrough video below shows the test and not the build.
           xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug \
-            -destination "id=${{ steps.sim.outputs.udid }},arch=$(uname -m)" -derivedDataPath build \
+            -destination "id=$UDID,arch=$(uname -m)" -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO -only-testing:AppUITests build-for-testing > "$GITHUB_WORKSPACE/logs/xcodebuild-uitest-build.log" 2>&1 \
+            || { tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-uitest-build.log"; exit 1; }
+          # Walkthrough video of the test, at most 60 s. A recording problem never fails the step.
+          mkdir -p "$GITHUB_WORKSPACE/walkthrough"
+          xcrun simctl io "$UDID" recordVideo --codec=h264 --force "$GITHUB_WORKSPACE/walkthrough/walkthrough.mp4" \
+            > "$GITHUB_WORKSPACE/logs/recordvideo.log" 2>&1 &
+          rec=$!
+          ( sleep 60; kill -INT "$rec" 2> /dev/null ) &
+          rec_cap=$!
+          xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug \
+            -destination "id=$UDID,arch=$(uname -m)" -derivedDataPath build \
             -resultBundlePath "$RUNNER_TEMP/AppUITests.xcresult" \
-            CODE_SIGNING_ALLOWED=NO -only-testing:AppUITests test > "$GITHUB_WORKSPACE/logs/xcodebuild-uitest.log" 2>&1 \
+            CODE_SIGNING_ALLOWED=NO -only-testing:AppUITests test-without-building > "$GITHUB_WORKSPACE/logs/xcodebuild-uitest.log" 2>&1 \
             && status=0 || status=$?
+          # SIGINT makes simctl finish the file; wait until it has
+          kill -INT "$rec" 2> /dev/null || true
+          wait "$rec" || true
+          kill "$rec_cap" 2> /dev/null || true
+          ls -l "$GITHUB_WORKSPACE/walkthrough" || true
           grep -E "Test Case|Executed|error:|\*\* TEST" "$GITHUB_WORKSPACE/logs/xcodebuild-uitest.log" || tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-uitest.log"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/AppUITests.xcresult" --output-path "$RUNNER_TEMP/attachments" \
             && python3 -c '
@@ -379,6 +398,15 @@ jobs:
         with:
           name: ios-screenshots
           path: screenshots
+          if-no-files-found: ignore
+
+      - name: Upload the walkthrough video
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-walkthrough
+          path: walkthrough/walkthrough.mp4
           if-no-files-found: ignore
 
   # Guards that the iOS work leaves the Android build unchanged.
