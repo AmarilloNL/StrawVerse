@@ -4,6 +4,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { WritableStream } = require("node:stream/web");
+require("./no-icu-text-decoder.js").installTextDecoder(); // before Mediabunny loads
 const mb = require("mediabunny");
 
 // A jump forward by more than this starts a new splice (see findSplices).
