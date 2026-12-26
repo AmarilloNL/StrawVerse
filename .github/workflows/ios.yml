@@ -13,7 +13,8 @@ jobs:
   ios:
     # arm64 macOS runners rarely get picked up; the nodejs-mobile Simulator slice also has x86_64
     runs-on: macos-26-intel
-    timeout-minutes: 60
+    # Steps that can hang have their own limits, so the log and screenshot uploads still run
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
 
@@ -234,6 +235,7 @@ jobs:
       # The app is installed with the extension in place; the test launches it again.
       - name: UI test (AppUITests)
         if: always() && steps.api.outcome == 'success'
+        timeout-minutes: 20
         working-directory: capacitor/ios/App
         run: |
           xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug \
@@ -256,14 +258,15 @@ jobs:
       # Device build of the same app; CODE_SIGNING_ALLOWED=NO makes it installable only after re-signing.
       - name: Unsigned IPA (Release, iphoneos)
         if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 30
         working-directory: capacitor/ios/App
         run: |
           xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos \
-            -destination 'generic/platform=iOS' -derivedDataPath build \
+            -destination 'generic/platform=iOS' -derivedDataPath build-release \
             CODE_SIGNING_ALLOWED=NO build > "$GITHUB_WORKSPACE/logs/xcodebuild-release.log" 2>&1 \
             || { tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-release.log"; exit 1; }
           tail -n 5 "$GITHUB_WORKSPACE/logs/xcodebuild-release.log"
-          app=build/Build/Products/Release-iphoneos/App.app
+          app=build-release/Build/Products/Release-iphoneos/App.app
           lipo -info "$app/App" "$app/Frameworks/NodeMobile.framework/NodeMobile"
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
           cp -R "$app" "$RUNNER_TEMP/ipa/Payload/"

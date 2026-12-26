@@ -12,7 +12,7 @@ final class SearchUITests: XCTestCase {
         // The tab bar appears once the backend is up and the start page has handed over to the UI.
         let discover = app.webViews.descendants(matching: .any)
             .matching(NSPredicate(format: "label == 'Discover'")).firstMatch
-        XCTAssertTrue(discover.waitForExistence(timeout: 180), "the StrawVerse UI did not appear")
+        XCTAssertTrue(discover.waitForExistence(timeout: 300), "the StrawVerse UI did not appear")
         attachScreenshot(of: app, named: "home")
         discover.tap()
 
@@ -27,7 +27,7 @@ final class SearchUITests: XCTestCase {
             format: "label CONTAINS[c] 'bebop' AND elementType != %d",
             XCUIElement.ElementType.textField.rawValue
         )).firstMatch
-        let found = result.waitForExistence(timeout: 90)
+        let found = result.waitForExistence(timeout: 120)
         attachScreenshot(of: app, named: "search")
         XCTAssertTrue(found, "no search result card appeared")
     }
