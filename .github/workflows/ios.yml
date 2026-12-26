@@ -130,9 +130,10 @@ jobs:
           xcrun simctl launch --terminate-running-process \
             --stdout="$PWD/logs/app-stdout.log" --stderr="$PWD/logs/app-stderr.log" \
             "$UDID" "$bundle_id"
-          # The backend takes ~15 s to come up in the Simulator, the UI some more after that
+          # The backend takes ~15 s to come up in the Simulator, the UI some more after that.
+          # A boot-error reaching the page (Capacitor logs it as TO JS) also ends the wait.
           for _ in $(seq 120); do
-            grep -q "Express listening" logs/app-stdout.log 2>/dev/null && break
+            grep -qE 'Express listening|TO JS \{"args":\[\{"message"' logs/app-stdout.log 2>/dev/null && break
             sleep 1
           done
           sleep 30
