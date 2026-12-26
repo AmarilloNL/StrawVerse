@@ -1,0 +1,112 @@
+import Capacitor
+import XCTest
+
+final class CloudflareBypassPluginTests: XCTestCase {
+    private let plugin = CloudflareBypassPlugin()
+
+    // Recorded from the backend: /api/watch with Downloaded: true, then /api/history/progress
+    private let watchResponse = #"""
+    {"sources":[{"url":"/video?path=%2Fprivate%2Fvar%2Fmobile%2FDocuments%2FAnime%2FShow%2FShow%20EP%201.mp4",
+    "quality":"HD","server":"Local","provider":"Local"}],"subtitles":[],
+    "skipTimes":[{"skip_type":"op","interval":{"start_time":10.5,"end_time":95}}]}
+    """#
+    private let progressResponse = #"""
+    {"hasProgress":true,"lastProgress":{"number":2,"season":1,"currentTime":300,"duration":1440,"isCompleted":false,"subdub":"sub"},
+    "suggestedNumber":2,"episodesStatus":[
+    {"id":1,"number":1,"season":1,"isCompleted":false,"currentTime":125.4,"duration":1440,"subdub":"sub","lastWatched":"2026-12-20T10:00:00.000Z"},
+    {"id":2,"number":2,"season":1,"isCompleted":false,"currentTime":300,"duration":1440,"subdub":"sub","lastWatched":"2026-12-21T10:00:00.000Z"}],
+    "chaptersStatus":[],"lastSubDub":"sub"}
+    """#
+
+    func testPlaybackItemFromDownloadedWatchResponse() throws {
+        let watch = try object(watchResponse)
+        let progress = try object(progressResponse)
+        let item = try XCTUnwrap(PlaybackItem.downloaded(watch: watch, progress: progress, episodeNumber: 1))
+        XCTAssertEqual(item.url.scheme, "http")
+        XCTAssertEqual(item.url.host, "127.0.0.1")
+        XCTAssertEqual(item.url.port, 9545)
+        XCTAssertEqual(item.url.path, "/video")
+        XCTAssertEqual(URLComponents(url: item.url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value,
+                       "/private/var/mobile/Documents/Anime/Show/Show EP 1.mp4")
+        // Episode 1's own record, not the newer one of episode 2; 5 s before it, as on Android
+        XCTAssertEqual(item.resumeSec, 120.4, accuracy: 0.001)
+        XCTAssertEqual(item.skipTimes, [SkipRange(type: "op", start: 10.5, end: 95)])
+
+        XCTAssertEqual(PlaybackItem.downloaded(watch: watch, progress: nil, episodeNumber: 1)?.resumeSec, 0)
+        XCTAssertEqual(PlaybackItem.downloaded(watch: watch, progress: progress, episodeNumber: 3)?.resumeSec, 0)
+        // Finished, or within 15 s of the end: from the start
+        let finished = try object(#"{"episodesStatus":[{"number":1,"isCompleted":true,"currentTime":600,"duration":1440}]}"#)
+        XCTAssertEqual(PlaybackItem.downloaded(watch: watch, progress: finished, episodeNumber: 1)?.resumeSec, 0)
+        let nearEnd = try object(#"{"episodesStatus":[{"number":1,"isCompleted":false,"currentTime":1430,"duration":1440}]}"#)
+        XCTAssertEqual(PlaybackItem.downloaded(watch: watch, progress: nearEnd, episodeNumber: 1)?.resumeSec, 0)
+        // No local file: no item, so the player shows a message instead of a black screen
+        XCTAssertNil(PlaybackItem.downloaded(watch: try object(#"{"sources":[]}"#), progress: progress, episodeNumber: 1))
+    }
+
+    func testNoOpMethodsResolve() {
+        XCTAssertEqual(outcome(plugin.updateDownloadNotification, ["caption": "x", "currentSegments": 1, "totalSegments": 2]), "resolved")
+        XCTAssertEqual(outcome(plugin.setDownloadNotificationEnabled, ["enabled": true]), "resolved")
+        XCTAssertEqual(outcome(plugin.requestBatteryOptimizationExclusion), "resolved")
+    }
+
+    func testApkMethodsReject() {
+        XCTAssertEqual(outcome(plugin.updateApkDownloadProgress, ["percent": 10]), "rejected: unsupported")
+        XCTAssertEqual(outcome(plugin.showApkDownloadedNotification, ["path": "/x.apk"]), "rejected: unsupported")
+        XCTAssertEqual(outcome(plugin.installApk, ["path": "/x.apk"]), "rejected: unsupported")
+    }
+
+    func testBypassAndNativeRequestsReject() {
+        XCTAssertEqual(outcome(plugin.bypass, ["url": "https://example.com"]), "rejected: unsupported")
+        XCTAssertEqual(outcome(plugin.nativeRequest, ["requestId": "1", "url": "https://example.com"]), "rejected: unsupported")
+        XCTAssertEqual(outcome(plugin.cancelNativeRequests, ["requestIds": ["1"]]), "rejected: unsupported")
+    }
+
+    func testOpenSystemBrowserRefusesOtherSchemes() {
+        XCTAssertEqual(outcome(plugin.openSystemBrowser, [:]), "rejected: URL is required")
+        XCTAssertEqual(outcome(plugin.openSystemBrowser, ["url": "file:///etc/hosts"]), "rejected: Only http and https links open")
+    }
+
+    // A method the GUI calls but the plugin lacks would leave its promise unanswered.
+    func testAllTwelveMethodsAreRegistered() {
+        let names = ["playVideo", "bypass", "openSystemBrowser", "openFile", "nativeRequest", "cancelNativeRequests",
+                     "updateDownloadNotification", "setDownloadNotificationEnabled", "requestBatteryOptimizationExclusion",
+                     "updateApkDownloadProgress", "showApkDownloadedNotification", "installApk"]
+        XCTAssertEqual(plugin.jsName, "CloudflareBypass")
+        XCTAssertEqual(Set(plugin.pluginMethods.map(\.name)), Set(names))
+        for name in names {
+            XCTAssertTrue(plugin.responds(to: Selector(name + ":")), "\(name) has no @objc method")
+        }
+    }
+
+    func testClosingTwiceSavesHistoryOnce() {
+        let item = PlaybackItem(url: URL(string: "http://127.0.0.1:9545/video?path=x.mp4")!, resumeSec: 0, skipTimes: [],
+                                subtitlesNote: nil)
+        let history = HistoryInfo(mediaId: "show", type: "Anime", title: "Show", number: 1, image: "", provider: "local", malid: "")
+        let controller = PlayerController(item: item, history: history, speed: 1)
+        var saved: [[String: Any]] = []
+        controller.saveHistory = { saved.append($0) }
+        controller.position = { (current: 12, duration: 30) }
+        controller.close()
+        controller.close()
+        XCTAssertEqual(saved.count, 1)
+        XCTAssertEqual(saved.first?["mediaId"] as? String, "show")
+        XCTAssertEqual(saved.first?["number"] as? Double, 1)
+        XCTAssertEqual(saved.first?["currentTime"] as? Double, 12)
+        XCTAssertEqual(saved.first?["duration"] as? Double, 30)
+        XCTAssertNil(saved.first?["malid"])
+    }
+
+    private func object(_ text: String) throws -> [String: Any] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    }
+
+    /// Runs a plugin method and reports how it answered: "resolved", "rejected: <message>" or "unanswered".
+    private func outcome(_ method: (CAPPluginCall) -> Void, _ options: [String: Any] = [:]) -> String {
+        var result = "unanswered"
+        let call: CAPPluginCall = CAPPluginCall(callbackId: "test", methodName: "test", options: options,
+                                                success: { _, _ in result = "resolved" },
+                                                error: { error in result = "rejected: \(error?.message ?? "")" })
+        method(call)
+        return result
+    }
+}

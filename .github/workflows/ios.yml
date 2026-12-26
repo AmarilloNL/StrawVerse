@@ -356,7 +356,8 @@ jobs:
           xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug \
             -destination "id=$UDID,arch=$(uname -m)" -derivedDataPath build \
             -resultBundlePath "$RUNNER_TEMP/AppUITests.xcresult" \
-            CODE_SIGNING_ALLOWED=NO -only-testing:AppUITests test-without-building > "$GITHUB_WORKSPACE/logs/xcodebuild-uitest.log" 2>&1 \
+            CODE_SIGNING_ALLOWED=NO -only-testing:AppUITests -skip-testing:AppUITests/PlayerUITests \
+            test-without-building > "$GITHUB_WORKSPACE/logs/xcodebuild-uitest.log" 2>&1 \
             && status=0 || status=$?
           # SIGINT makes simctl finish the file; give it 10 s, then stop it hard
           kill -INT "$rec" 2> /dev/null || true
@@ -383,6 +384,7 @@ jobs:
       # segments with a splice between each, and a CI-only extension (copied into the app's data here,
       # never shipped) hands that stream to the download API the GUI uses. Logs counts and codes only.
       - name: Download through the backend into Documents
+        id: download
         if: always() && steps.api.outcome == 'success'
         timeout-minutes: 15
         env:
@@ -463,6 +465,46 @@ jobs:
           [ "$backup" = excluded ] || fail "Documents is not excluded from backup"
           [ -x "$RUNNER_TEMP/check-mp4" ] || swiftc -swift-version 5 -O capacitor/ios/scripts/check-mp4.swift -o "$RUNNER_TEMP/check-mp4"
           "$RUNNER_TEMP/check-mp4" "$(find "$docs" -type f -name '*.mp4')" 30 video+audio
+
+      # The native player on the episode the download step left in Documents: it appears, plays,
+      # closes, and resumes. The runner then reads the saved position back and logs that number only.
+      - name: Play the downloaded episode (PlayerUITests)
+        if: always() && steps.download.outcome == 'success'
+        timeout-minutes: 15
+        working-directory: capacitor/ios/App
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug \
+            -destination "id=$UDID,arch=$(uname -m)" -derivedDataPath build \
+            -resultBundlePath "$RUNNER_TEMP/PlayerUITests.xcresult" \
+            CODE_SIGNING_ALLOWED=NO -only-testing:AppUITests/PlayerUITests \
+            test-without-building > "$GITHUB_WORKSPACE/logs/xcodebuild-playertest.log" 2>&1 \
+            && status=0 || status=$?
+          grep -E "Test Case|Executed|error:|\*\* TEST|position" "$GITHUB_WORKSPACE/logs/xcodebuild-playertest.log" || tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-playertest.log"
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/PlayerUITests.xcresult" --output-path "$RUNNER_TEMP/player-attachments" \
+            && python3 -c '
+          import json, shutil, sys
+          src, dst = sys.argv[1], sys.argv[2]
+          for test in json.load(open(src + "/manifest.json")):
+              for a in test["attachments"]:
+                  shutil.copy(src + "/" + a["exportedFileName"], dst + "/xcuitest-" + a["suggestedHumanReadableName"])
+          ' "$RUNNER_TEMP/player-attachments" "$GITHUB_WORKSPACE/screenshots" || true
+          [ "$status" = 0 ] || exit $status
+          # The test has ended and stopped the app; start it again to ask its backend
+          xcrun simctl launch "$UDID" app.strawverse.ios > /dev/null
+          end=$((SECONDS + 120))
+          until [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:9545/health)" = 200 ]; do
+            [ $SECONDS -lt $end ] || { echo "::error::/health did not answer within 120 s"; exit 1; }
+            sleep 2
+          done
+          position=$(curl -s --max-time 30 'http://127.0.0.1:9545/api/history/list?limit=20' | python3 -c '
+          import json, sys
+          print(max([float(r.get("current_time") or 0) for r in json.load(sys.stdin) if r.get("type") == "Anime"] or [0]))
+          ' 2> /dev/null || echo "?")
+          echo "saved history position: $position s"
+          python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 0 else 1)' "$position" 2> /dev/null \
+            || { echo "::error::The player saved no history position"; exit 1; }
 
       # Device build of the same app; CODE_SIGNING_ALLOWED=NO makes it installable only after re-signing.
       - name: Unsigned IPA (Release, iphoneos)

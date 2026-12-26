@@ -26,6 +26,9 @@
 		5A1E00000000000000000018 /* DatabaseBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E00000000000000000016 /* DatabaseBridge.swift */; };
 		5A1E0000000000000000001A /* DatabaseBridgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E00000000000000000019 /* DatabaseBridgeTests.swift */; };
 		5A1E0000000000000000001C /* SearchUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E0000000000000000001B /* SearchUITests.swift */; };
+		5A1E0000000000000000002E /* CloudflareBypassPluginTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E0000000000000000002D /* CloudflareBypassPluginTests.swift */; };
+		5A1E00000000000000000030 /* PlayerUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E0000000000000000002F /* PlayerUITests.swift */; };
+		5A1E00000000000000000032 /* Pods_AppTests.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5A1E00000000000000000031 /* Pods_AppTests.framework */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -75,6 +78,11 @@
 		5A1E0000000000000000000E /* AppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		5A1E0000000000000000001B /* SearchUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchUITests.swift; sourceTree = "<group>"; };
 		5A1E0000000000000000001D /* AppUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AppUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		5A1E0000000000000000002D /* CloudflareBypassPluginTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudflareBypassPluginTests.swift; sourceTree = "<group>"; };
+		5A1E0000000000000000002F /* PlayerUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerUITests.swift; sourceTree = "<group>"; };
+		5A1E00000000000000000031 /* Pods_AppTests.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_AppTests.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		5A1E00000000000000000033 /* Pods-AppTests.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-AppTests.debug.xcconfig"; path = "Pods/Target Support Files/Pods-AppTests/Pods-AppTests.debug.xcconfig"; sourceTree = "<group>"; };
+		5A1E00000000000000000034 /* Pods-AppTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-AppTests.release.xcconfig"; path = "Pods/Target Support Files/Pods-AppTests/Pods-AppTests.release.xcconfig"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -91,6 +99,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				5A1E00000000000000000032 /* Pods_AppTests.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -109,6 +118,7 @@
 			children = (
 				AF277DCFFFF123FFC6DF26C7 /* Pods_App.framework */,
 				5A1E00000000000000000005 /* NodeMobile.xcframework */,
+				5A1E00000000000000000031 /* Pods_AppTests.framework */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -159,6 +169,8 @@
 			children = (
 				FC68EB0AF532CFC21C3344DD /* Pods-App.debug.xcconfig */,
 				AF51FD2D460BCFE21FA515B2 /* Pods-App.release.xcconfig */,
+				5A1E00000000000000000033 /* Pods-AppTests.debug.xcconfig */,
+				5A1E00000000000000000034 /* Pods-AppTests.release.xcconfig */,
 			);
 			name = Pods;
 			sourceTree = "<group>";
@@ -168,6 +180,7 @@
 			children = (
 				5A1E0000000000000000000C /* BridgeTests.swift */,
 				5A1E00000000000000000019 /* DatabaseBridgeTests.swift */,
+				5A1E0000000000000000002D /* CloudflareBypassPluginTests.swift */,
 			);
 			path = AppTests;
 			sourceTree = "<group>";
@@ -176,6 +189,7 @@
 			isa = PBXGroup;
 			children = (
 				5A1E0000000000000000001B /* SearchUITests.swift */,
+				5A1E0000000000000000002F /* PlayerUITests.swift */,
 			);
 			path = AppUITests;
 			sourceTree = "<group>";
@@ -207,8 +221,10 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 5A1E00000000000000000015 /* Build configuration list for PBXNativeTarget "AppTests" */;
 			buildPhases = (
+				5A1E00000000000000000035 /* [CP] Check Pods Manifest.lock */,
 				5A1E00000000000000000010 /* Sources */,
 				5A1E00000000000000000011 /* Frameworks */,
+				5A1E00000000000000000036 /* [CP] Embed Pods Frameworks */,
 			);
 			buildRules = (
 			);
@@ -327,6 +343,39 @@
 			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-App/Pods-App-frameworks.sh\"\n";
 			showEnvVarsInLog = 0;
 		};
+		5A1E00000000000000000035 /* [CP] Check Pods Manifest.lock */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"${PODS_PODFILE_DIR_PATH}/Podfile.lock",
+				"${PODS_ROOT}/Manifest.lock",
+			);
+			name = "[CP] Check Pods Manifest.lock";
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/Pods-AppTests-checkManifestLockResult.txt",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
+			showEnvVarsInLog = 0;
+		};
+		5A1E00000000000000000036 /* [CP] Embed Pods Frameworks */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "[CP] Embed Pods Frameworks";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-AppTests/Pods-AppTests-frameworks.sh\"\n";
+			showEnvVarsInLog = 0;
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -350,6 +399,7 @@
 				5A1E0000000000000000000D /* BridgeTests.swift in Sources */,
 				5A1E00000000000000000018 /* DatabaseBridge.swift in Sources */,
 				5A1E0000000000000000001A /* DatabaseBridgeTests.swift in Sources */,
+				5A1E0000000000000000002E /* CloudflareBypassPluginTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -358,6 +408,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				5A1E0000000000000000001C /* SearchUITests.swift in Sources */,
+				5A1E00000000000000000030 /* PlayerUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -567,6 +618,7 @@
 		};
 		5A1E00000000000000000013 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 5A1E00000000000000000033 /* Pods-AppTests.debug.xcconfig */;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -581,6 +633,7 @@
 		};
 		5A1E00000000000000000014 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 5A1E00000000000000000034 /* Pods-AppTests.release.xcconfig */;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				GENERATE_INFOPLIST_FILE = YES;
