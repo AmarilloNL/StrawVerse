@@ -488,7 +488,8 @@ jobs:
           src, dst = sys.argv[1], sys.argv[2]
           for test in json.load(open(src + "/manifest.json")):
               for a in test["attachments"]:
-                  shutil.copy(src + "/" + a["exportedFileName"], dst + "/xcuitest-" + a["suggestedHumanReadableName"])
+                  if a["suggestedHumanReadableName"].startswith("player-"):
+                      shutil.copy(src + "/" + a["exportedFileName"], dst + "/xcuitest-" + a["suggestedHumanReadableName"])
           ' "$RUNNER_TEMP/player-attachments" "$GITHUB_WORKSPACE/screenshots" || true
           [ "$status" = 0 ] || exit $status
           # The test has ended and stopped the app; start it again to ask its backend

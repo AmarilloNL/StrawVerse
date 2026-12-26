@@ -7,10 +7,19 @@ final class PlayerUITests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
 
-        // Home is the library; the downloaded title's card holds its name
+        // Home is the library and opens on its Watching tag; the title is under Downloads, the last tag,
+        // which may sit past the right edge of the tag row
+        let downloads = app.webViews.buttons.matching(NSPredicate(format: "label == 'Downloads'")).firstMatch
+        XCTAssertTrue(downloads.waitForExistence(timeout: 300), "no Downloads tag on Home")
+        let scrollRight = app.webViews.buttons.matching(NSPredicate(format: "label == 'Scroll right'")).firstMatch
+        for _ in 0..<5 where !downloads.isHittable && scrollRight.exists {
+            scrollRight.tap()
+            sleep(1)
+        }
+        downloads.tap()
         let card = app.webViews.descendants(matching: .any)
             .matching(NSPredicate(format: "label CONTAINS[c] 'CI Test'")).firstMatch
-        let shown = card.waitForExistence(timeout: 300)
+        let shown = card.waitForExistence(timeout: 60)
         attachScreenshot(of: app, named: "player-home")
         XCTAssertTrue(shown, "the downloaded title is not in the library")
         card.tap()
