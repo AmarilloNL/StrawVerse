@@ -176,10 +176,14 @@ final class PlayerController: NSObject, AVPlayerViewControllerDelegate {
             self.close()
         }
         #if DEBUG
-        // AppUITests/PlayerUITests.swift reads the position from this
-        positionLabel.accessibilityIdentifier = "player-time"
-        positionLabel.textColor = .clear
-        controller.contentOverlayView?.addSubview(positionLabel)
+        // AppUITests/PlayerUITests.swift reads the position and the start point from these
+        let startLabel = UILabel(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        startLabel.text = String(format: "%.1f", item.resumeSec)
+        for (label, identifier) in [(positionLabel, "player-time"), (startLabel, "player-start")] {
+            label.accessibilityIdentifier = identifier
+            label.textColor = .clear
+            controller.contentOverlayView?.addSubview(label)
+        }
         #endif
         viewController = controller
 

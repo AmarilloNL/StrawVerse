@@ -28,16 +28,16 @@ final class PlayerUITests: XCTestCase {
         let time = waitForPlayer(app)
         XCTAssertTrue(waitForPosition(time, above: 2, within: 20), "playback did not pass 2 s within 20 s")
         attachScreenshot(of: app, named: "player-playing")
-        // Far enough in that a resume (5 s before the saved second) can't pass for a fresh start
-        XCTAssertTrue(waitForPosition(time, above: 7, within: 20), "playback did not pass 7 s")
+        // Closed right away: with the time a close takes (about 8 s here) the saved second lands past
+        // the 5 s a resume goes back and before the last 15 s of the 30 s episode, which start over
         closePlayer(app)
 
         // The next Play resumes where it was closed
         tapPlay(app)
-        let resumed = waitForPlayer(app)
-        let first = firstPosition(resumed, within: 20)
-        print("first position after reopening: \(first.map { String(format: "%.1f", $0) } ?? "none") s")
-        XCTAssertGreaterThanOrEqual(first ?? 0, 2.5, "the player did not resume from the saved position")
+        _ = waitForPlayer(app)
+        let start = Double(app.staticTexts["player-start"].label)
+        print("start position after reopening: \(start.map { String(format: "%.1f", $0) } ?? "none") s")
+        XCTAssertGreaterThan(start ?? 0, 0, "the player did not resume from the saved position")
         attachScreenshot(of: app, named: "player-resumed")
         closePlayer(app)
         // The history save on close is a request to the backend; give it time before the app is stopped
@@ -53,15 +53,14 @@ final class PlayerUITests: XCTestCase {
         play.tap()
     }
 
-    /// The player's position label (Debug builds only, PlayerController.swift).
+    /// The player's position label, which only the player shows (Debug builds, PlayerController.swift).
+    /// Waiting for it alone: each look at a playing app takes seconds, and the episode plays meanwhile.
     private func waitForPlayer(_ app: XCUIApplication) -> XCUIElement {
-        let player = app.otherElements["native-player"]
-        let appeared = player.waitForExistence(timeout: 30)
+        let time = app.staticTexts["player-time"]
+        let appeared = time.waitForExistence(timeout: 40)
         attachScreenshot(of: app, named: "player-opened")
         if !appeared { print(app.debugDescription) }
         XCTAssertTrue(appeared, "the native player did not appear")
-        let time = app.staticTexts["player-time"]
-        if !time.waitForExistence(timeout: 10) { print(app.debugDescription) }
         return time
     }
 
@@ -77,16 +76,6 @@ final class PlayerUITests: XCTestCase {
         }
         print("position after \(Int(timeout)) s: \(position(time).map { String(format: "%.1f", $0) } ?? "none")")
         return false
-    }
-
-    /// The first position past the start: a resumed episode shows its saved second, a fresh start about 1 s.
-    private func firstPosition(_ time: XCUIElement, within timeout: TimeInterval) -> Double? {
-        let end = Date().addingTimeInterval(timeout)
-        while Date() < end {
-            if let now = position(time), now > 0.5 { return now }
-            usleep(100_000)
-        }
-        return nil
     }
 
     /// Taps the player to show its controls, then its close button; a swipe down if there is none.
