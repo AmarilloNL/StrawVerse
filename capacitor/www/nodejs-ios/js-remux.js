@@ -109,7 +109,7 @@ function toWebVtt(text) {
   const s = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
   if (/^WEBVTT/.test(s)) return s;
   if (/^\[events\]/im.test(s)) return assToVtt(s);
-  if (/\d+:\d{2}:\d{2},\d{3}\s*-->/.test(s)) return "WEBVTT\n\n" + s.replace(/(\d+:\d{2}:\d{2}),(\d{3})/g, "$1.$2").trim() + "\n";
+  if (/\d+:\d{2}:\d{2}[,.]\d{3}\s*-->/.test(s)) return "WEBVTT\n\n" + s.replace(/(\d+:\d{2}:\d{2})[,.](\d{3})/g, "$1.$2").trim() + "\n";
   return null;
 }
 

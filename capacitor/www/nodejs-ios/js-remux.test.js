@@ -284,6 +284,14 @@ test("subtitle text converts to webvtt", () => {
   assert.equal(toWebVtt("garbage"), null);
 });
 
+test("srt with dot milliseconds converts to webvtt", () => {
+  const srt = fs.readFileSync(fx("sample.srt"), "utf8").replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2");
+  assert.equal(
+    toWebVtt(srt),
+    "WEBVTT\n\n1\n00:00:01.000 --> 00:00:02.500\nHello from <i>SRT</i>\n\n2\n00:00:03.000 --> 00:00:04.000\nSecond SRT line\n",
+  );
+});
+
 test("abort stops and leaves no output file", async (t) => {
   const dir = tmpDir(t);
   const outputPath = path.join(dir, "out.mp4");
