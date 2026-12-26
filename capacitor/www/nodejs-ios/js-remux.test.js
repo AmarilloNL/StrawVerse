@@ -7,7 +7,7 @@ const mb = require("mediabunny");
 
 const { jsRemux, probeDuration, toWebVtt } = require(path.join(__dirname, "js-remux.js"));
 
-const fx = (name) => path.join(__dirname, "fixtures", name);
+const fx = (name) => path.join(__dirname, "..", "..", "test-fixtures", "js-remux", name);
 
 function tmpDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "js-remux-"));

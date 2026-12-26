@@ -1,6 +1,6 @@
 # js-remux test fixtures
 
-Small media for `../js-remux.test.js`. Tests read these files only and never download anything.
+Small media for `capacitor/www/nodejs-ios/js-remux.test.js` (kept outside `www/` so it is not copied into the app bundles). Tests read these files only and never download anything.
 
 ## Video and audio: Big Buck Bunny
 
