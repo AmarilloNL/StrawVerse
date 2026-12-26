@@ -291,6 +291,8 @@ jobs:
           sleep 10
           # Stopped from just before the reclaim until its result is read, as iOS suspends an app,
           # so the app can't replace a socket in between and make a no-op reclaim look like one.
+          # A failure while it is stopped ends the step; the trap still lets the app run again.
+          trap 'sudo kill -CONT "$pid" 2> /dev/null || true' EXIT
           sudo kill -STOP "$pid"
           before=$(sockets)
           echo "$before"
@@ -307,6 +309,7 @@ jobs:
           echo "sockets after the reclaim:"
           after=$(sockets)
           sudo kill -CONT "$pid"
+          trap - EXIT
           echo "$after"
           # A listener or link that is still the same socket in the same state was not reclaimed,
           # and the recovery below would prove nothing.

@@ -20,6 +20,7 @@ const HEX64 = /^[0-9a-f]{64}$/;
 // The fake answers each connection as Bridge.swift does, depending on `fake.mode`:
 // - "honest": sends a challenge, checks the hello's mac, answers with the right welcome;
 // - "wrong-welcome": the same, but the welcome's mac is keyed with another secret;
+// - "non-ascii-welcome": the same, but the welcome's mac is 64 non-ASCII characters;
 // - "silent": never sends anything;
 // - "drop": closes each connection at once.
 // `lines` holds every line the shim wrote, `raw` every byte. `connected` is the first connection
@@ -58,7 +59,7 @@ async function withBridge(t, mode = "honest") {
         if (line.event === "hello" && nonce) {
           fake.hellos.push({ swiftNonce: nonce, ...line.payload });
           const key = fake.mode === "wrong-welcome" ? "cd".repeat(32) : SECRET;
-          const mac = hmac(key, "strawverse-swift:" + line.payload?.nonce);
+          const mac = fake.mode === "non-ascii-welcome" ? "é".repeat(64) : hmac(key, "strawverse-swift:" + line.payload?.nonce);
           if (fake.mode !== "honest" || line.payload?.mac === hmac(SECRET, "strawverse-node:" + nonce)) {
             socket.write(JSON.stringify({ event: "welcome", payload: { mac } }) + "\n");
             welcomed.push(socket);
@@ -294,16 +295,28 @@ test("a wrong welcome mac: no db request is sent and nothing is dispatched", { t
   assert.ok(logsOf(port).some((l) => l.includes("handshake failed")));
 });
 
-test("Swift that never sends a challenge: times out and connects again", { timeout: 8000 }, async (t) => {
+test("Swift that never sends a challenge: times out after 5 s and connects again", { timeout: 10000 }, async (t) => {
   const { bridge, lines, connection, sockets, until } = await withBridge(t, "silent");
   const first = await connection(1);
+  const connectedAt = Date.now();
   const failed = new Promise((resolve) => bridge.channel.once("db-response", resolve));
   bridge.channel.send("db-query", { requestId: 31, sql: "SELECT 1" });
   await until(() => first.readableEnded || first.destroyed);
+  // The same time Bridge.swift gives a connection to say hello
+  const waited = Date.now() - connectedAt;
+  assert.ok(waited >= 4800 && waited < 6500, `gave up after ${waited} ms`);
   await connection(2);
   assert.equal((await failed).requestId, 31);
   assert.equal(lines.length, 0, "nothing may be written before a challenge");
   assert.ok(sockets.length >= 2);
+});
+
+test("a welcome mac with non-ASCII characters is refused, not thrown", async (t) => {
+  const { port, connection, until } = await withBridge(t, "non-ascii-welcome");
+  const first = await connection(1);
+  await until(() => first.readableEnded || first.destroyed);
+  await connection(2);
+  assert.ok(logsOf(port).some((l) => l.includes("handshake failed")));
 });
 
 test("a line before the challenge is never dispatched", { timeout: 5000 }, async (t) => {

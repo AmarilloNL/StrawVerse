@@ -22,8 +22,8 @@ const secret = process.env.STRAWVERSE_BRIDGE_SECRET;
 // Callers wrap require("bridge") in try/catch and run without a channel when it throws.
 if (!port || !secret) throw new Error("STRAWVERSE_BRIDGE_PORT/SECRET not set");
 
-// From the TCP connect to a valid welcome.
-const HANDSHAKE_MS = 3000;
+// From the TCP connect to a valid welcome; Bridge.swift gives a connection as long to say hello.
+const HANDSHAKE_MS = 5000;
 // While Swift stays unreachable, at most one log line per this many ms.
 const DOWN_LOG_MS = 60000;
 
@@ -45,7 +45,8 @@ const isNonce = (value) => typeof value === "string" && /^[0-9a-f]{64}$/i.test(v
 function sameMac(given, expected) {
   return (
     typeof given === "string" &&
-    given.length === expected.length &&
+    // Hex only: timingSafeEqual throws when non-ASCII makes the byte lengths differ
+    /^[0-9a-f]{64}$/.test(given) &&
     crypto.timingSafeEqual(Buffer.from(given), Buffer.from(expected))
   );
 }
