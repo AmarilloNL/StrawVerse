@@ -93,7 +93,7 @@ final class DatabaseBridge {
         switch sqlite3_step(statement) {
         case SQLITE_ROW:
             // Java's cursor.getString(0): every type as text, no key for NULL.
-            if let text = sqlite3_column_text(statement, 0) { result["value"] = String(cString: text) }
+            if let text = Self.columnText(statement, 0) { result["value"] = text }
         case SQLITE_DONE: break
         default: throw failure(db)
         }
@@ -195,7 +195,7 @@ final class DatabaseBridge {
                     guard value.isFinite else { throw Failure(message: "Forbidden numeric value: \(value)") }
                     row[name] = value
                 case SQLITE_TEXT:
-                    row[name] = String(cString: sqlite3_column_text(statement, i))
+                    row[name] = Self.columnText(statement, i) ?? ""
                 case SQLITE_BLOB:
                     let count = Int(sqlite3_column_bytes(statement, i))
                     let bytes = sqlite3_column_blob(statement, i)
@@ -224,11 +224,18 @@ final class DatabaseBridge {
             switch arg {
             case let value as Int64: sqlite3_bind_int64(statement, index, value)
             case let value as Double: sqlite3_bind_double(statement, index, value)
-            case let value as String: sqlite3_bind_text(statement, index, value, -1, Self.transient)
+            // By byte length, not -1: -1 would stop at an embedded NUL.
+            case let value as String: sqlite3_bind_text(statement, index, value, Int32(value.utf8.count), Self.transient)
             default: sqlite3_bind_null(statement, index)
             }
         }
         return statement
+    }
+
+    /// Column text by its byte length, so an embedded NUL doesn't cut it short. nil for NULL.
+    private static func columnText(_ statement: OpaquePointer, _ column: Int32) -> String? {
+        guard let text = sqlite3_column_text(statement, column) else { return nil }
+        return String(decoding: UnsafeBufferPointer(start: text, count: Int(sqlite3_column_bytes(statement, column))), as: UTF8.self)
     }
 
     private func failure(_ db: OpaquePointer) -> Failure {
