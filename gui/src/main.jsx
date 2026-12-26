@@ -6,6 +6,13 @@ import './index.css'
 import './mobile.css'
 import App from './App.jsx'
 
+// iOS only: draw under the status bar and home indicator (index.css pads .app-layout by the
+// safe area), and no auto-zoom when a text field under 16px gets focus.
+if (window.Capacitor?.getPlatform?.() === 'ios') {
+  document.documentElement.classList.add('ios')
+  document.querySelector('meta[name="viewport"]').content += ', viewport-fit=cover, maximum-scale=1'
+}
+
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <App />
