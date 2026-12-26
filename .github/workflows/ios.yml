@@ -341,12 +341,13 @@ jobs:
             -destination "id=$UDID,arch=$(uname -m)" -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO -only-testing:AppUITests build-for-testing > "$GITHUB_WORKSPACE/logs/xcodebuild-uitest-build.log" 2>&1 \
             || { tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-uitest-build.log"; exit 1; }
-          # Walkthrough video of the test, at most 150 s. A recording problem never fails the step.
+          # Walkthrough video of the test, at most 300 s: the runner needs ~50 s to start, the test ~130-170 s.
+          # A recording problem never fails the step.
           mkdir -p "$GITHUB_WORKSPACE/walkthrough"
           xcrun simctl io "$UDID" recordVideo --codec=h264 --force "$GITHUB_WORKSPACE/walkthrough/walkthrough.mp4" \
             > "$GITHUB_WORKSPACE/logs/recordvideo.log" 2>&1 &
           rec=$!
-          ( sleep 150; kill -INT "$rec" 2> /dev/null ) &
+          ( sleep 300; kill -INT "$rec" 2> /dev/null ) &
           rec_cap=$!
           xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug \
             -destination "id=$UDID,arch=$(uname -m)" -derivedDataPath build \
