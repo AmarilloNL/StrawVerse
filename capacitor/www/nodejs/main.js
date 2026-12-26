@@ -91,6 +91,13 @@ const path = require("path");
 const fs = require("fs");
 const os = require("os");
 if (!isIOS) os.homedir = () => "/data/data/app.strawverse.android/files";
+// iOS has no ffmpeg: downloads remux in JS (backend/utils/ffmpeg/remux.js), in a worker thread.
+// bundle-backend.mjs --ios writes the worker's bundle next to main.bundle.js.
+if (isIOS) {
+  global.__strawverseJsRemux = require("../nodejs-ios/js-remux-worker").createJsRemuxHook(
+    path.join(__dirname, "js-remux-worker.bundle.js"),
+  );
+}
 
 process.on("uncaughtException", (err) => {
   if (err && (err.code === "EIO" || err.code === "EPIPE")) return;
@@ -1678,6 +1685,15 @@ async function boot() {
     );
     iosServerReady = true;
     if (channel) channel.send("server-ready", { port: PORT });
+    // CI only: the iOS job sets this to prove the worker and Mediabunny run inside the app.
+    if (isIOS && process.env.STRAWVERSE_JS_REMUX_SELFTEST) {
+      setTimeout(() => {
+        require("../nodejs-ios/js-remux-worker").selfTest(
+          global.__strawverseJsRemux,
+          process.env.STRAWVERSE_JS_REMUX_SELFTEST,
+        );
+      }, 5000);
+    }
   });
   if (isIOS) {
     require("../nodejs-ios/keep-listening").keepListening(

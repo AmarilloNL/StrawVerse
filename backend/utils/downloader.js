@@ -3,6 +3,10 @@ const https = require("https");
 const { logger } = require("./AppLogger");
 const { getFfmpegPath, remuxMedia } = require("./ffmpeg");
 
+// iOS remuxes with the JS remuxer, which only writes MP4.
+const downloadContainerFor = (cfg) =>
+  process.platform !== "ios" && cfg?.downloadContainer === "mkv" ? "mkv" : "mp4";
+
 const keepAliveAgent = {
   http: new http.Agent({
     keepAlive: true,
@@ -454,10 +458,7 @@ class downloader {
     const base = this.fileBase || `${this.Epnum}Ep`;
     let dlContainer = "mp4";
     try {
-      const liveCfg = await settingfetch();
-      if (liveCfg?.downloadContainer === "mkv") {
-        dlContainer = "mkv";
-      }
+      dlContainer = downloadContainerFor(await settingfetch());
     } catch (_) {}
     this.downloadContainer = dlContainer;
     this.mp4 = path.join(this.directory, `${base}.mp4`);
@@ -2536,4 +2537,5 @@ module.exports = {
   stripPngHeader,
   mergeWebVttChunks,
   downloader,
+  downloadContainerFor,
 };
