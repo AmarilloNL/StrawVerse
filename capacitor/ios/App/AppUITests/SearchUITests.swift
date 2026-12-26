@@ -44,7 +44,11 @@ final class SearchUITests: XCTestCase {
         if done.waitForExistence(timeout: 5) { done.tap() }
         sleep(1)
         attachScreenshot(of: app, named: "discover-results")
-        assertClear(of: field, result, "Discover: the first result card")
+        // The card's tag button sits on top of its poster; the title text is too far down to tell
+        let cardTop = app.webViews.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == 'Add tag to Library'")).firstMatch
+        XCTAssertTrue(cardTop.waitForExistence(timeout: 10), "no tag button on the result cards")
+        assertClear(of: field, cardTop, "Discover: the first result card")
         tapWebElement(app, labeled: "More")
         tapWebElement(app, labeled: "Settings")
         // Settings shows "Loading configurations..." first; its section list comes after
