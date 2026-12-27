@@ -349,10 +349,10 @@ jobs:
         env:
           UDID: ${{ steps.sim.outputs.udid }}
         run: |
-          select=(-only-testing:AppUITests -skip-testing:AppUITests/PlayerUITests)
+          select=(-only-testing:AppUITests -skip-testing:AppUITests/PlayerUITests -skip-testing:AppUITests/VerificationUITests)
           case "$ONLY_TESTING" in
             "") ;;
-            AppUITests/PlayerUITests*|AppTests*) select=() ;;
+            AppUITests/PlayerUITests*|AppUITests/VerificationUITests*|AppTests*) select=() ;;
             AppUITests*) select=("-only-testing:$ONLY_TESTING") ;;
           esac
           # Built first, so the walkthrough video below shows the test and not the build.
@@ -551,6 +551,60 @@ jobs:
           echo "saved history position: $position s"
           python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 0 else 1)' "$position" 2> /dev/null \
             || { echo "::error::The player saved no history position"; exit 1; }
+
+      # The Cloudflare verification sheet against our own stand-in page (capacitor/ios/scripts/cf-test-page.py)
+      # on 127.0.0.1, never Cloudflare. The test passes the page's check on 127.0.0.1 and closes the sheet on
+      # localhost; the runner then asks the backend which cf_clearance cookies it kept and logs only the count.
+      - name: Cloudflare verification sheet (VerificationUITests)
+        if: always() && steps.api.outcome == 'success'
+        timeout-minutes: 30
+        working-directory: capacitor/ios/App
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          select=-only-testing:AppUITests/VerificationUITests
+          case "$ONLY_TESTING" in "") ;; AppUITests/VerificationUITests*) select="-only-testing:$ONLY_TESTING" ;; *) echo "skipped: only_testing is $ONLY_TESTING"; exit 0 ;; esac
+          python3 "$GITHUB_WORKSPACE/capacitor/ios/scripts/cf-test-page.py" 18547 &
+          page_pid=$!
+          trap 'kill "$page_pid" 2> /dev/null || true' EXIT
+          xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug \
+            -destination "id=$UDID,arch=$(uname -m)" -derivedDataPath build \
+            -resultBundlePath "$RUNNER_TEMP/VerificationUITests.xcresult" \
+            CODE_SIGNING_ALLOWED=NO "$select" -retry-tests-on-failure -test-iterations 3 \
+            test-without-building > "$GITHUB_WORKSPACE/logs/xcodebuild-verificationtest.log" 2>&1 \
+            && status=0 || status=$?
+          grep -E "Test Case|Executed|error:|\*\* TEST|check passed|check after Close" "$GITHUB_WORKSPACE/logs/xcodebuild-verificationtest.log" \
+            || tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-verificationtest.log"
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/VerificationUITests.xcresult" --output-path "$RUNNER_TEMP/verification-attachments" \
+            && python3 -c '
+          import json, re, shutil, sys
+          src, dst = sys.argv[1], sys.argv[2]
+          for test in json.load(open(src + "/manifest.json")):
+              for a in test["attachments"]:
+                  if a["suggestedHumanReadableName"].startswith("verification-"):
+                      shutil.copy(src + "/" + a["exportedFileName"], dst + "/xcuitest-" + re.sub(r"[\":<>|*?\r\n]", "_", a["suggestedHumanReadableName"]))
+          ' "$RUNNER_TEMP/verification-attachments" "$GITHUB_WORKSPACE/screenshots" || true
+          xcrun simctl spawn "$UDID" log show --last 15m --style compact \
+            --predicate 'process == "App" AND eventMessage CONTAINS "[cf]"' | grep -o '\[cf\].*' || true
+          [ "$status" = 0 ] || exit $status
+          # The test has ended and stopped the app; start it again to ask its backend
+          xcrun simctl launch "$UDID" app.strawverse.ios > /dev/null
+          end=$((SECONDS + 120))
+          until [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:9545/health)" = 200 ]; do
+            [ $SECONDS -lt $end ] || { echo "::error::/health did not answer within 120 s"; exit 1; }
+            sleep 2
+          done
+          clearances() {
+            curl -s --max-time 30 "http://127.0.0.1:9545/api/proxy-headers?url=$1" | python3 -c '
+          import json, sys
+          print(sum(p.split("=", 1)[0].strip() == "cf_clearance" for p in (json.load(sys.stdin).get("Cookie") or "").split(";")))
+          ' 2> /dev/null || echo "?"
+          }
+          passed=$(clearances http://127.0.0.1:18547/)
+          closed=$(clearances http://localhost:18547/)
+          echo "cf_clearance cookies the backend kept: 127.0.0.1 (passed) $passed, localhost (closed) $closed"
+          [ "$passed" = 1 ] || { echo "::error::The backend did not keep the passed check's cookie"; exit 1; }
+          [ "$closed" = 0 ] || { echo "::error::The backend kept a cookie for the closed sheet"; exit 1; }
 
       # Device build of the same app; CODE_SIGNING_ALLOWED=NO makes it installable only after re-signing.
       - name: Unsigned IPA (Release, iphoneos)

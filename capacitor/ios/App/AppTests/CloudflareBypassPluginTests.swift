@@ -55,8 +55,9 @@ final class CloudflareBypassPluginTests: XCTestCase {
         XCTAssertEqual(outcome(plugin.installApk, ["path": "/x.apk"]), "rejected: unsupported")
     }
 
-    func testBypassAndNativeRequestsReject() {
-        XCTAssertEqual(outcome(plugin.bypass, ["url": "https://example.com"]), "rejected: unsupported")
+    func testBypassNeedsAWebPageAndNativeRequestsReject() {
+        XCTAssertEqual(outcome(plugin.bypass, [:]), "rejected: URL is required")
+        XCTAssertEqual(outcome(plugin.bypass, ["url": "file:///etc/hosts"]), "rejected: Only http and https pages can be checked")
         XCTAssertEqual(outcome(plugin.nativeRequest, ["requestId": "1", "url": "https://example.com"]), "rejected: unsupported")
         XCTAssertEqual(outcome(plugin.cancelNativeRequests, ["requestIds": ["1"]]), "rejected: unsupported")
     }
@@ -227,6 +228,39 @@ final class CloudflareBypassPluginTests: XCTestCase {
         controller.position = { (current: 30, duration: 1440) }
         controller.close()
         XCTAssertEqual(saved, [1, 2])
+    }
+
+    // The cookie string /api/cf-bypass/save takes (main.js): the cookies the page's host gets, HttpOnly ones too
+    func testCookieStringFormat() {
+        func cookie(_ name: String, _ domain: String, httpOnly: Bool = false) -> HTTPCookie {
+            var properties: [HTTPCookiePropertyKey: Any] = [.name: name, .value: name + "-value", .domain: domain, .path: "/"]
+            if httpOnly { properties[HTTPCookiePropertyKey("HttpOnly")] = "TRUE" }
+            return HTTPCookie(properties: properties)!
+        }
+        let cookies = [cookie("cf_clearance", "example.com", httpOnly: true), cookie("__cf_bm", ".example.com"),
+                       cookie("other", "other.com"), cookie("cdn", "cdn.example.com"), cookie("look", ".notexample.com")]
+        XCTAssertEqual(VerificationViewController.cookieString(cookies, host: "example.com"),
+                       "cf_clearance=cf_clearance-value; __cf_bm=__cf_bm-value")
+        // A subdomain gets its parent's .example.com cookies, not example.com's own
+        XCTAssertEqual(VerificationViewController.cookieString(cookies, host: "www.example.com"), "__cf_bm=__cf_bm-value")
+        XCTAssertEqual(VerificationViewController.cookieString(cookies, host: "example.org"), "")
+    }
+
+    // One sheet at a time: a second call for a domain waits on its sheet and gets the same answer;
+    // another domain waits its turn
+    func testOneVerificationSheetPerDomain() {
+        var queue = VerificationQueue<String>()
+        XCTAssertTrue(queue.add("a1", for: "a.com"))
+        XCTAssertFalse(queue.add("a2", for: "a.com"))
+        XCTAssertFalse(queue.add("b1", for: "b.com"))
+        let first = queue.finish()
+        XCTAssertEqual(first.done, ["a1", "a2"])
+        XCTAssertEqual(first.next, "b1")
+        let second = queue.finish()
+        XCTAssertEqual(second.done, ["b1"])
+        XCTAssertNil(second.next)
+        XCTAssertTrue(queue.finish().done.isEmpty)
+        XCTAssertTrue(queue.add("a3", for: "a.com"))
     }
 
     private func object(_ text: String) throws -> [String: Any] {
