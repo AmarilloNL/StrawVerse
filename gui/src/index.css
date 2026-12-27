@@ -115,20 +115,18 @@ html.ios .app-layout {
   }
 
   /* The sticky Settings header meets the status bar and hides the page scrolled under it (WebKit leaves it unblurred);
-     the shadow fills its rounded top corners */
+     square top corners, so nothing shows between it and the status bar */
   html.ios .settings-top-section {
     top: 0;
     margin-top: 0;
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
     background: linear-gradient(var(--lq-tint), var(--lq-tint)), var(--bg-primary);
-    box-shadow: inset 0 1px 0 var(--lq-rim-hi), var(--lq-shadow), 0 -20px 0 var(--bg-primary);
   }
 
-  /* Back button, title and save status wrap onto two rows instead of squeezing into one */
+  /* Back button, title and save status wrap onto two rows (34 + 4 + 18 pt, inside the 60px header of design-system.css) */
   html.ios .settings-header {
     flex-wrap: wrap;
-    height: auto;
-    min-height: 60px;
-    padding: 8px 0;
     gap: 4px 10px;
   }
 
@@ -137,7 +135,9 @@ html.ios .app-layout {
   }
 }
 
-/* Library card buttons: 44pt taps (Apple's minimum) around the same small circles; the transparent border is the extra room */
+/* Library card buttons: 44pt taps (Apple's minimum) around the same small circles, which sit in the boxes' top-right
+   corners. On cards narrower than 88pt the boxes shrink to half the card each (cqw: the media-card container), so they
+   never reach a neighbouring card; the transparent border is the extra room. */
 html.ios .card-top-actions {
   top: 0;
   right: 0;
@@ -146,17 +146,34 @@ html.ios .card-top-actions {
 
 html.ios .card-top-actions .card-remove-btn,
 html.ios .card-top-actions .card-tag-btn {
-  width: 44px;
-  height: 44px;
-  min-width: 44px;
-  min-height: 44px;
-  border: calc((44px - var(--card-btn-size, 24px)) / 2) solid transparent;
+  --hit-w: min(44px, 50cqw);
+  --hit-h: min(44px, 70cqw);
+  --edge: var(--corner-offset, 4px);
+  --dot: min(var(--card-btn-size, 24px), var(--hit-w) - var(--edge));
+  width: var(--hit-w);
+  min-width: var(--hit-w);
+  height: var(--hit-h);
+  min-height: var(--hit-h);
+  border-style: solid;
+  border-color: transparent;
+  border-width: var(--edge) var(--edge) calc(var(--hit-h) - var(--dot) - var(--edge)) calc(var(--hit-w) - var(--dot) - var(--edge));
   background-clip: padding-box;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
 }
 
+/* The left of two buttons keeps its circle against the right one */
+html.ios .card-top-actions > :first-child:not(:last-child) {
+  border-right-width: 0;
+  border-left-width: calc(var(--hit-w) - var(--dot));
+}
+
 html.ios .card-top-actions .card-tag-btn.is-tagged {
   box-shadow: inset 0 0 0 1px rgba(167, 139, 250, 0.6);
+}
+
+/* Badges stop before the left circle */
+html.ios .card-badges-container {
+  max-width: calc(100% - var(--corner-offset, 4px) - min(44px, 50cqw) - var(--card-btn-size, 24px) - 4px);
 }
 
 .app-layout {
