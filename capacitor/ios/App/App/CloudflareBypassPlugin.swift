@@ -20,6 +20,7 @@ public class CloudflareBypassPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentInte
     private var playRequest = 0
     private var document: UIDocumentInteractionController?
     private var verifications = VerificationQueue<CAPPluginCall>()
+    private let requests = NativeRequests(cookies: .webView, userAgent: { await VerificationViewController.defaultUserAgent })
 
     /// Opens an episode in the native player, with the options PlayerActivity takes. A downloaded episode is
     /// the backend's `/video` route; a stream tries the episode's servers in order until one plays.
@@ -168,17 +169,34 @@ public class CloudflareBypassPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentInte
         guard let url = URL(string: call.getString("url") ?? ""), let presenter = topViewController() else {
             return finishVerification(nil, url: call.getString("url"), error: "No view to show the verification on")
         }
-        let sheet = VerificationViewController(url: url, referer: call.getString("referer"),
+        let sheet = VerificationViewController(url: VerificationViewController.challengeURL(url), referer: call.getString("referer"),
                                                userAgent: call.getString("userAgent")) { [weak self] result in
             self?.finishVerification(result, url: url.absoluteString)
         }
         let navigation = UINavigationController(rootViewController: sheet)
         navigation.modalPresentationStyle = .fullScreen
         NSLog("[cf] sheet opened")
+        // A sheet UIKit does not show fails its check, so the next domain's can show
+        let show = { [weak self] in
+            CloudflareBypassPlugin.present(navigation, on: presenter) {
+                NSLog("[cf] sheet not shown")
+                self?.finishVerification(nil, url: url.absoluteString, error: "The verification could not be shown")
+            }
+        }
         if let transition = presenter.transitionCoordinator {
-            transition.animate(alongsideTransition: nil) { _ in presenter.present(navigation, animated: true) }
+            transition.animate(alongsideTransition: nil) { _ in show() }
         } else {
-            presenter.present(navigation, animated: true)
+            show()
+        }
+    }
+
+    /// Presents `controller`, or calls `failed` when UIKit did not (it only logs that): `presenter` is outside any
+    /// window, or presents something else already.
+    static func present(_ controller: UIViewController, on presenter: UIViewController, failed: @escaping () -> Void) {
+        guard presenter.viewIfLoaded?.window != nil else { return failed() }
+        presenter.present(controller, animated: true)
+        DispatchQueue.main.async {
+            if controller.presentingViewController == nil { failed() }
         }
     }
 
@@ -242,13 +260,25 @@ public class CloudflareBypassPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentInte
         }
     }
 
-    /// The iOS backend sends its requests itself (main.js clears global.sendNativeRequest).
+    /// A backend request to a Cloudflare host (main.js, nativeBridge.js), sent by the app with the verification
+    /// sheet's cookies (NativeRequests). The call and its answer are Android's.
     @objc func nativeRequest(_ call: CAPPluginCall) {
-        call.reject("unsupported")
+        let options = call.options ?? [:]
+        guard NativeRequests.url(options) != nil else { return call.reject("Invalid URL for native request") }
+        let id = call.getString("requestId") ?? call.callbackId ?? ""
+        Task {
+            do {
+                call.resolve(try await requests.send(id: id, options))
+            } catch {
+                NSLog("[cf] native request failed")
+                call.reject(NativeRequests.message(error))
+            }
+        }
     }
 
     @objc func cancelNativeRequests(_ call: CAPPluginCall) {
-        call.reject("unsupported")
+        requests.cancel((call.getArray("requestIds") ?? []).compactMap { $0 as? String })
+        call.resolve()
     }
 
     // Android's download notification and battery settings have no iOS counterpart.

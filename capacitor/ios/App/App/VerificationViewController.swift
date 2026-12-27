@@ -87,15 +87,40 @@ final class VerificationViewController: UIViewController, WKNavigationDelegate, 
         dismiss(animated: true) { onFinish(result) }
     }
 
-    /// The UA the backend sent, or WKWebView's own, which has no public getter.
+    /// The UA the backend sent, or WKWebView's own.
     private var effectiveUserAgent: String {
         if let agent = webView.customUserAgent, !agent.isEmpty { return agent }
+        return Self.userAgent(of: webView)
+    }
+
+    /// WKWebView's own UA, which has no public getter.
+    static func userAgent(of webView: WKWebView) -> String {
         if webView.responds(to: Selector(("_userAgent"))) || webView.responds(to: Selector(("userAgent"))),
            let agent = webView.value(forKey: "userAgent") as? String, !agent.isEmpty {
             return agent
         }
         let version = UIDevice.current.systemVersion.replacingOccurrences(of: ".", with: "_")
         return "Mozilla/5.0 (iPhone; CPU iPhone OS \(version) like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"
+    }
+
+    @MainActor private static var cachedUserAgent: String?
+
+    /// The UA of a sheet the backend sent none for
+    @MainActor static var defaultUserAgent: String {
+        if let cachedUserAgent { return cachedUserAgent }
+        let agent = userAgent(of: WKWebView())
+        cachedUserAgent = agent
+        return agent
+    }
+
+    /// Android checks an AnimePahe API URL on the site's root page instead (CloudflareBypassPlugin.java).
+    static func challengeURL(_ url: URL) -> URL {
+        guard url.host?.lowercased().contains("animepahe") == true, url.path.hasPrefix("/api"),
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        components.path = "/"
+        components.query = nil
+        components.fragment = nil
+        return components.url ?? url
     }
 
     /// The cookies `host` gets as "name=value; …", the format /api/cf-bypass/save takes (main.js).
@@ -130,5 +155,224 @@ struct VerificationQueue<Waiter> {
         guard !entries.isEmpty else { return ([], nil) }
         let done = entries.removeFirst().waiters
         return (done, entries.first?.waiters.first)
+    }
+}
+
+/// The backend's requests to Cloudflare hosts (main.js, nodejs-ios/cf-route.js), sent with Apple's network stack and
+/// the verification sheet's cookies and UA: Cloudflare ties a passed check to more than its cookie, so the same
+/// request from Node stays challenged. As Android's nativeRequest (CloudflareBypassPlugin.java): the sheet's cookies
+/// for the URL and its referer under the request's own Cookie header, Set-Cookie back into the sheet's store, 30 s,
+/// at most 5 redirects, at most 30 MB, the body as base64. Logs events and status codes only.
+final class NativeRequests {
+    struct Cookies {
+        var all: () async -> [HTTPCookie]
+        var save: (HTTPCookie) async -> Void
+
+        /// The sheet's store: its WKWebViewConfiguration has the default data store
+        static let webView = Cookies(
+            all: { @MainActor in await WKWebsiteDataStore.default().httpCookieStore.allCookies() },
+            save: { @MainActor cookie in
+                let store = WKWebsiteDataStore.default().httpCookieStore
+                await withCheckedContinuation { done in store.setCookie(cookie) { done.resume() } }
+            })
+    }
+
+    struct Failure: LocalizedError {
+        let errorDescription: String?
+        init(_ message: String) { errorDescription = message }
+    }
+
+    static let timeout: TimeInterval = 30
+    static let maxRedirects = 5
+    static let maxBytes = 30 * 1024 * 1024
+
+    private let cookies: Cookies
+    private let userAgent: () async -> String
+    private let session: URLSession
+    private let lock = NSLock()
+    private var running: [String: Task<Answer, Error>] = [:]
+
+    private struct Answer: @unchecked Sendable { let value: [String: Any] }
+
+    init(cookies: Cookies, userAgent: @escaping () async -> String, protocolClasses: [AnyClass]? = nil) {
+        self.cookies = cookies
+        self.userAgent = userAgent
+        let configuration = URLSessionConfiguration.ephemeral
+        // Cookies come from the sheet's store alone
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCache = nil
+        if let protocolClasses { configuration.protocolClasses = protocolClasses }
+        session = URLSession(configuration: configuration)
+    }
+
+    /// The request's http(s) URL, nil when it has none
+    static func url(_ options: [AnyHashable: Any]) -> URL? {
+        guard let text = options["url"] as? String, let url = URL(string: text), url.host != nil,
+              ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+        return url
+    }
+
+    /// Sends nativeBridge.js's request (url, method, headers, body); `cancel` with its id ends it.
+    func send(id: String, _ options: [AnyHashable: Any]) async throws -> [String: Any] {
+        guard let url = Self.url(options) else { throw Failure("Invalid URL for native request") }
+        // Kept under the lock from its start, so a cancel never misses it
+        let task = lock.locked { () -> Task<Answer, Error> in
+            let task = Task { Answer(value: try await self.load(url, options)) }
+            running[id] = task
+            return task
+        }
+        defer { lock.locked { _ = running.removeValue(forKey: id) } }
+        return try await task.value.value
+    }
+
+    func cancel(_ ids: [String]) {
+        let tasks = lock.locked { ids.compactMap { running.removeValue(forKey: $0) } }
+        tasks.forEach { $0.cancel() }
+    }
+
+    /// The rejection message; Android's wording
+    static func message(_ error: Error) -> String {
+        if error is CancellationError || (error as? URLError)?.code == .cancelled { return "Native request cancelled" }
+        if let failure = error as? Failure { return failure.errorDescription ?? "Native request failed" }
+        return "Native request failed: " + error.localizedDescription
+    }
+
+    private func load(_ url: URL, _ options: [AnyHashable: Any]) async throws -> [String: Any] {
+        let method = (options["method"] as? String)?.uppercased() ?? "GET"
+        var request = URLRequest(url: url, timeoutInterval: Self.timeout)
+        request.httpMethod = method
+        var explicitCookies: String?
+        var agent: String?
+        for (key, value) in options["headers"] as? [String: Any] ?? [:] where !(value is NSNull) {
+            let text = value as? String ?? "\(value)"
+            switch key.lowercased() {
+            case "cookie": explicitCookies = text
+            case "user-agent": agent = text
+            // URLSession sets these itself (and decodes the body); "_strip" and such are the backend's own notes
+            case "accept-encoding", "content-length", "host", "connection": break
+            default: if !key.hasPrefix("_") { request.setValue(text, forHTTPHeaderField: key) }
+            }
+        }
+        let sheetAgent: String
+        if let agent, !agent.isEmpty { sheetAgent = agent } else { sheetAgent = await userAgent() }
+        request.setValue(sheetAgent, forHTTPHeaderField: "User-Agent")
+        if request.value(forHTTPHeaderField: "Accept") == nil { request.setValue("*/*", forHTTPHeaderField: "Accept") }
+        if request.value(forHTTPHeaderField: "Accept-Language") == nil {
+            request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
+        }
+        if method != "GET", method != "HEAD" { request.httpBody = Self.body(options["body"]) }
+        let referer = request.value(forHTTPHeaderField: "Referer").flatMap { URL(string: $0) }
+            .flatMap { ["http", "https"].contains($0.scheme?.lowercased() ?? "") ? $0 : nil }
+        let hops = Hops(owner: self, explicitCookies: explicitCookies, referer: referer)
+        let cookieHeader = await hops.cookieHeader(for: url)
+        request.setValue(cookieHeader.isEmpty ? nil : cookieHeader, forHTTPHeaderField: "Cookie")
+
+        let (data, response) = try await session.data(for: request, delegate: hops)
+        guard let http = response as? HTTPURLResponse else { throw Failure("Native request failed: no HTTP answer") }
+        guard data.count <= Self.maxBytes else { throw Failure("Native request failed: the answer is over 30 MB") }
+        await keepCookies(http)
+        var headers: [String: String] = [:]
+        for (key, value) in http.allHeaderFields {
+            // The body is decoded already
+            guard let key = key as? String, !["content-encoding", "content-length"].contains(key.lowercased()) else { continue }
+            headers[key] = "\(value)"
+        }
+        NSLog("[cf] native request answered %ld", http.statusCode)
+        return ["status": http.statusCode, "data": data.base64EncodedString(), "isBase64": true, "headers": headers]
+    }
+
+    fileprivate func keepCookies(_ response: HTTPURLResponse) async {
+        guard let url = response.url, let fields = response.allHeaderFields as? [String: String] else { return }
+        for cookie in HTTPCookie.cookies(withResponseHeaderFields: fields, for: url) { await cookies.save(cookie) }
+    }
+
+    static func body(_ value: Any?) -> Data? {
+        guard let value, !(value is NSNull) else { return nil }
+        if let text = value as? String { return Data(text.utf8) }
+        if JSONSerialization.isValidJSONObject(value) { return try? JSONSerialization.data(withJSONObject: value) }
+        return Data("\(value)".utf8)
+    }
+
+    /// The cookies `url` gets from `all`, as "name=value; …"
+    static func cookieString(_ all: [HTTPCookie], for url: URL) -> String {
+        guard let host = url.host?.lowercased() else { return "" }
+        let path = url.path.isEmpty ? "/" : url.path
+        let secure = url.scheme?.lowercased() == "https"
+        let now = Date()
+        return all.filter { cookie in
+            // A host-only cookie goes to its host alone, a ".example.com" one to example.com and its subdomains
+            let domain = cookie.domain.lowercased()
+            let domainMatches: Bool
+            if domain.hasPrefix(".") {
+                domainMatches = host == String(domain.dropFirst()) || host.hasSuffix(domain)
+            } else {
+                domainMatches = host == domain
+            }
+            return domainMatches && path.hasPrefix(cookie.path) && (secure || !cookie.isSecure)
+                && (cookie.expiresDate.map { $0 > now } ?? true)
+        }.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+    }
+
+    /// Android's AppDatabase.mergeCookies: `base`'s cookies, each replaced or followed by `over`'s of that name
+    static func merge(_ base: String?, _ over: String?) -> String {
+        var pairs: [(name: String, value: String)] = []
+        for text in [base, over] {
+            for part in (text ?? "").split(separator: ";") {
+                guard let equals = part.firstIndex(of: "=") else { continue }
+                let name = part[..<equals].trimmingCharacters(in: .whitespaces)
+                let value = part[part.index(after: equals)...].trimmingCharacters(in: .whitespaces)
+                if let index = pairs.firstIndex(where: { $0.name == name }) {
+                    pairs[index].value = value
+                } else {
+                    pairs.append((name, value))
+                }
+            }
+        }
+        return pairs.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+    }
+
+    /// One request's cookies for each hop, and its redirects: at most five, Set-Cookie kept on the way
+    private final class Hops: NSObject, URLSessionTaskDelegate {
+        private let owner: NativeRequests
+        private let explicitCookies: String?
+        private let referer: URL?
+        private var redirects = 0
+
+        init(owner: NativeRequests, explicitCookies: String?, referer: URL?) {
+            self.owner = owner
+            self.explicitCookies = explicitCookies
+            self.referer = referer
+        }
+
+        /// The referer's cookies, the URL's over them, the request's own over both (as on Android)
+        func cookieHeader(for url: URL) async -> String {
+            let all = await owner.cookies.all()
+            let browser = NativeRequests.merge(referer.map { NativeRequests.cookieString(all, for: $0) },
+                                               NativeRequests.cookieString(all, for: url))
+            return NativeRequests.merge(browser, explicitCookies)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            redirects += 1
+            guard redirects <= NativeRequests.maxRedirects, let url = request.url else { return completionHandler(nil) }
+            Task {
+                await owner.keepCookies(response)
+                var next = request
+                let header = await cookieHeader(for: url)
+                next.setValue(header.isEmpty ? nil : header, forHTTPHeaderField: "Cookie")
+                completionHandler(next)
+            }
+        }
+    }
+}
+
+extension NSLock {
+    /// NSLock.withLock needs iOS 16
+    func locked<T>(_ body: () throws -> T) rethrows -> T {
+        lock()
+        defer { unlock() }
+        return try body()
     }
 }
