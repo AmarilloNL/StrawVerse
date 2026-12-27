@@ -136,35 +136,42 @@ html.ios .app-layout {
 }
 
 /* Library card buttons: 44pt taps (Apple's minimum) around the same small circles, which sit in the boxes' top-right
-   corners. On cards narrower than 88pt the boxes shrink to half the card each (cqw: the media-card container), so they
-   never reach a neighbouring card; the transparent border is the extra room. */
+   corners, 2px apart. On cards narrower than 90pt the boxes shrink to fit half the card each (cqw: the media-card
+   container), so they never reach a neighbouring card; the transparent border is the extra room. */
 html.ios .card-top-actions {
   top: 0;
   right: 0;
-  gap: 0;
+  gap: 2px;
 }
 
 html.ios .card-top-actions .card-remove-btn,
 html.ios .card-top-actions .card-tag-btn {
-  --hit-w: min(44px, 50cqw);
+  --hit-w: min(44px, 50cqw - 1px);
   --hit-h: min(44px, 70cqw);
-  --edge: var(--corner-offset, 4px);
-  --dot: min(var(--card-btn-size, 24px), var(--hit-w) - var(--edge));
+  --dot: min(var(--card-btn-size, 24px), var(--hit-w) - var(--corner-offset, 4px));
+  --b-top: var(--corner-offset, 4px);
+  --b-right: var(--corner-offset, 4px);
+  --b-bottom: calc(var(--hit-h) - var(--dot) - var(--b-top));
+  --b-left: calc(var(--hit-w) - var(--dot) - var(--b-right));
   width: var(--hit-w);
   min-width: var(--hit-w);
   height: var(--hit-h);
   min-height: var(--hit-h);
   border-style: solid;
   border-color: transparent;
-  border-width: var(--edge) var(--edge) calc(var(--hit-h) - var(--dot) - var(--edge)) calc(var(--hit-w) - var(--dot) - var(--edge));
+  border-width: var(--b-top) var(--b-right) var(--b-bottom) var(--b-left);
+  /* Each corner's radius is its two borders plus half the circle, so the inside stays a circle */
+  border-radius:
+    calc(var(--b-left) + var(--dot) / 2) calc(var(--b-right) + var(--dot) / 2) calc(var(--b-right) + var(--dot) / 2)
+    calc(var(--b-left) + var(--dot) / 2) / calc(var(--b-top) + var(--dot) / 2) calc(var(--b-top) + var(--dot) / 2)
+    calc(var(--b-bottom) + var(--dot) / 2) calc(var(--b-bottom) + var(--dot) / 2);
   background-clip: padding-box;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
 }
 
 /* The left of two buttons keeps its circle against the right one */
 html.ios .card-top-actions > :first-child:not(:last-child) {
-  border-right-width: 0;
-  border-left-width: calc(var(--hit-w) - var(--dot));
+  --b-right: 0px;
 }
 
 html.ios .card-top-actions .card-tag-btn.is-tagged {
@@ -173,7 +180,7 @@ html.ios .card-top-actions .card-tag-btn.is-tagged {
 
 /* Badges stop before the left circle */
 html.ios .card-badges-container {
-  max-width: calc(100% - var(--corner-offset, 4px) - min(44px, 50cqw) - var(--card-btn-size, 24px) - 4px);
+  max-width: calc(100% - var(--corner-offset, 4px) - min(44px, 50cqw - 1px) - var(--card-btn-size, 24px) - 6px);
 }
 
 .app-layout {
