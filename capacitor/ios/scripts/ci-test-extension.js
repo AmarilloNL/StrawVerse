@@ -11,7 +11,9 @@ module.exports = {
   async AnimeInfo() {
     return null;
   },
-  // Episode 1 is the downloaded one; 2 streams with an SRT and an intro; 3 has no working server.
+  // Episode 1 is the downloaded one, with an SRT and a VTT of one English cue that the download saves as
+  // subs/1Ep.en.srt and subs/1Ep.eng.vtt, as a provider's "English" and "English [CC]" tracks are saved;
+  // 2 streams with an SRT and an intro; 3 has no working server.
   // PlayerUITests plays 2 and 3 with this list as the GUI's episodesList.
   async fetchEpisode() {
     return {
@@ -35,6 +37,15 @@ module.exports = {
       return {
         sources: [unresolved, { url: "http://127.0.0.1:18546/missing.m3u8", isM3U8: true, quality: "360p" }],
         subtitles: [],
+      };
+    }
+    if (episodeId === "ci-local-1") {
+      return {
+        sources: [hls],
+        subtitles: [
+          { url: "http://127.0.0.1:18546/ci-sidecar.srt", lang: "English" },
+          { url: "http://127.0.0.1:18546/ci-sidecar.vtt", lang: "English [CC]" },
+        ],
       };
     }
     return { sources: [hls], subtitles: [] };

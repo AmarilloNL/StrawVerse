@@ -41,9 +41,39 @@ final class PlayerUITests: XCTestCase {
         print("start position after reopening: \(start.map { String(format: "%.1f", $0) } ?? "none") s")
         XCTAssertGreaterThan(start ?? 0, 0, "the player did not resume from the saved position")
         attachScreenshot(of: app, named: "player-resumed")
+        checkSidecarSubtitles(app)
         closePlayer(app)
         // The history save on close is a request to the backend; give it time before the app is stopped
         sleep(3)
+    }
+
+    /// The download step saved the episode's subtitles as subs/1Ep.en.srt and subs/1Ep.eng.vtt, each one cue
+    /// "CI <i>sidecar</i> subtitle" from 0.5 s to 59 s. The player draws it over the video, offers English once
+    /// (en and eng are one language) and Off, and Off hides it.
+    private func checkSidecarSubtitles(_ app: XCUIApplication) {
+        let time = app.staticTexts["player-time"]
+        let subtitle = app.staticTexts["player-subtitle"]
+        let shown = subtitle.waitForExistence(timeout: 20)
+        let at = position(time)
+        print("downloaded subtitle shown: \(shown) at \(at.map { String(format: "%.1f", $0) } ?? "none") s")
+        attachScreenshot(of: app, named: "player-subtitle")
+        XCTAssertTrue(shown, "no subtitle over the downloaded episode")
+        guard shown else { return }
+        XCTAssertEqual(subtitle.label, "CI sidecar subtitle")
+        XCTAssertTrue((0.5..<59).contains(at ?? -1), "the subtitle showed outside its cue")
+
+        let menu = app.buttons["player-subtitles-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5), "no subtitle picker")
+        menu.tap()
+        let off = app.buttons["Off"]
+        XCTAssertTrue(off.waitForExistence(timeout: 5), "no Off in the subtitle picker")
+        let english = app.buttons.matching(NSPredicate(format: "label == 'English'")).count
+        print("subtitle picker English entries: \(english)")
+        XCTAssertEqual(english, 1, "the picker does not list English once")
+        attachScreenshot(of: app, named: "player-subtitle-menu")
+        off.tap()
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: subtitle)
+        XCTAssertEqual(XCTWaiter().wait(for: [hidden], timeout: 5), .completed, "Off did not hide the subtitle")
     }
 
     // Opens the streams through the Debug-only STRAWVERSE_UITEST_PLAY hook (CloudflareBypassPlugin.swift) with

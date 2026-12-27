@@ -429,6 +429,9 @@ jobs:
             echo '#EXT-X-ENDLIST'; } > "$hls/ci.m3u8"
           # The streamed episode's side-loaded subtitle (PlayerUITests)
           cp capacitor/test-fixtures/js-remux/sample.srt "$hls/ci.srt"
+          # The downloaded episode's subtitles, saved next to it as sidecar files: one cue over most of the episode
+          printf '%s\n' 1 '00:00:00,500 --> 00:00:59,000' 'CI <i>sidecar</i> subtitle' > "$hls/ci-sidecar.srt"
+          printf '%s\n' WEBVTT '' '00:00.500 --> 00:59.000' 'CI <i>sidecar</i> subtitle' > "$hls/ci-sidecar.vtt"
           python3 -m http.server 18546 --bind 127.0.0.1 --directory "$hls" > /dev/null 2>&1 &
           http_pid=$!
           trap 'kill "$http_pid" 2> /dev/null || true' EXIT
@@ -474,7 +477,8 @@ jobs:
           elsewhere=$(find "$data" -type f -name '*.mp4' ! -path "$docs/*" ! -name '*.selftest.mp4' | wc -l | tr -d ' ')
           leftover=$(find "$docs" "$data/tmp" -type f \( -name '*.ts' -o -name '*.part' -o -name '*.remux.*' \) \
             ! -name 'js-remux-selftest*' | wc -l | tr -d ' ')
-          echo "mp4 in Documents: $in_docs, elsewhere: $elsewhere, .ts/.part/.remux.* left: $leftover"
+          sidecars=$(find "$docs" -type f -path '*/subs/*' | wc -l | tr -d ' ')
+          echo "mp4 in Documents: $in_docs, elsewhere: $elsewhere, .ts/.part/.remux.* left: $leftover, subtitle files: $sidecars"
           if [ "$in_docs" = 1 ]; then
             # Best effort: Files opened on the download's folder
             { xcrun simctl openurl "$UDID" "shareddocuments://$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' \
@@ -484,6 +488,7 @@ jobs:
           fi
           [ "$in_docs" = 1 ] || fail "Want exactly one mp4 in Documents"
           [ "$leftover" = 0 ] || fail "The download left .ts, .part or .remux.* files"
+          [ "$sidecars" = 2 ] || fail "Want the episode's two subtitle files in subs/"
           [ "$backup" = excluded ] || fail "Documents is not excluded from backup"
           [ -x "$RUNNER_TEMP/check-mp4" ] || swiftc -swift-version 5 -O capacitor/ios/scripts/check-mp4.swift -o "$RUNNER_TEMP/check-mp4"
           "$RUNNER_TEMP/check-mp4" "$(find "$docs" -type f -name '*.mp4')" 60 video+audio
@@ -511,7 +516,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO "$select" -retry-tests-on-failure -test-iterations 3 \
             test-without-building > "$GITHUB_WORKSPACE/logs/xcodebuild-playertest.log" 2>&1 \
             && status=0 || status=$?
-          grep -E "Test Case|Executed|error:|\*\* TEST|position|legible" "$GITHUB_WORKSPACE/logs/xcodebuild-playertest.log" || tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-playertest.log"
+          grep -E "Test Case|Executed|error:|\*\* TEST|position|legible|subtitle" "$GITHUB_WORKSPACE/logs/xcodebuild-playertest.log" || tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-playertest.log"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/PlayerUITests.xcresult" --output-path "$RUNNER_TEMP/player-attachments" \
             && python3 -c '
           import json, re, shutil, sys

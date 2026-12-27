@@ -48,8 +48,10 @@ struct PlaybackItem {
     /// Where playback starts, in seconds.
     let resumeSec: Double
     let skipTimes: [SkipRange]
-    /// Where the subtitles come from; nil when they are inside the media (downloads).
+    /// Where a stream's subtitles come from; nil for downloads, whose own subtitle files are `sidecars`.
     let subtitlesNote: String?
+    /// A downloaded episode's subtitle files, one per language; the player draws the picked one itself.
+    var sidecars: [SidecarSubtitle] = []
 
     /// A downloaded episode from `/api/watch` (Downloaded: true), resumed from `/api/history/progress`.
     /// Nil when the backend found no local file.
@@ -100,14 +102,14 @@ struct PlaybackItem {
     }
 
     /// Express reads "+" in a query as a space, so only unreserved characters stay as they are.
-    private static func queryValue(_ text: String) -> String {
+    static func queryValue(_ text: String) -> String {
         text.addingPercentEncoding(withAllowedCharacters: CharacterSet(
             charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")) ?? ""
     }
 
     /// The same item from another server, from `resumeSec`.
     func replacing(url: URL, resumeSec: Double) -> PlaybackItem {
-        PlaybackItem(url: url, resumeSec: resumeSec, skipTimes: skipTimes, subtitlesNote: subtitlesNote)
+        PlaybackItem(url: url, resumeSec: resumeSec, skipTimes: skipTimes, subtitlesNote: subtitlesNote, sidecars: sidecars)
     }
 
     /// 5 s before this episode's saved second, as PlayerActivity does; 0 when it was finished,
