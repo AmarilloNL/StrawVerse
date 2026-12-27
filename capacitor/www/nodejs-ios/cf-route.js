@@ -41,21 +41,35 @@ function iosRoute(config, { bridgeAttached, background }) {
 }
 
 /**
- * Per domain, when its check last passed in the sheet. A domain still challenged within `windowMs` of that gets
- * an error instead of a new sheet, which would only pass and close again.
+ * Per domain, when its check last passed in the sheet and the cf_clearance it set. Within `windowMs` of that, a
+ * challenged request gets no new sheet, which would only pass and close again: one sent before it had that
+ * clearance (in flight while the sheet was open) is retried once with it; one sent with it, or already retried,
+ * fails with a clear error.
  */
 function createVerificationGuard({ windowMs = 60_000, now = Date.now } = {}) {
-  const passedAt = new Map();
+  const passes = new Map();
   const notified = new Set();
+  const recent = (domain) => {
+    const pass = passes.get(domain);
+    return pass && now() - pass.at < windowMs ? pass : null;
+  };
   return {
-    passed(domain) {
-      passedAt.set(domain, now());
+    passed(domain, clearance) {
+      passes.set(domain, { at: now(), clearance });
       notified.delete(domain);
     },
-    /** The error to fail with, or null when the sheet may open. `notify` is set on the first one per check. */
-    stillBlocked(domain) {
-      const at = passedAt.get(domain);
-      if (at === undefined || now() - at >= windowMs) return null;
+    recentlyPassed: (domain) => !!recent(domain),
+    /**
+     * For a challenged request: "sheet" (ask for the check), "retry" (once, with the new clearance) or the error to
+     * fail with. `notify` is set on the first error per check.
+     */
+    decide(domain, { retried = false, cookie = "" } = {}) {
+      const pass = recent(domain);
+      if (!pass) return "sheet";
+      const carried = String(cookie)
+        .split(";")
+        .some((part) => part.trim() === `cf_clearance=${pass.clearance}`);
+      if (!retried && !carried) return "retry";
       const label = domain.split(".").find((l) => NAMES[l]);
       const error = new Error(
         `${label ? NAMES[label] : domain} is still blocked after verification. Try again in a minute.`,
@@ -68,4 +82,13 @@ function createVerificationGuard({ windowMs = 60_000, now = Date.now } = {}) {
   };
 }
 
-module.exports = { iosRoute, createVerificationGuard };
+/**
+ * After the native path failed: the site's answer through the app stands; a request the app could not make
+ * (no answer) goes out from Node, and Node's answer or error, with its response, is what the caller sees.
+ */
+async function afterNativeFailure(nativeError, sendFromNode) {
+  if (nativeError.response) throw nativeError;
+  return sendFromNode();
+}
+
+module.exports = { iosRoute, createVerificationGuard, afterNativeFailure, cookieHeader };

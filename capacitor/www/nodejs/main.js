@@ -179,19 +179,23 @@ function normalizeHostname(value) {
   return value.startsWith("www.") ? value.slice(4) : value;
 }
 
-// iOS: a domain still challenged within a minute of its passed check fails with this error instead of opening
-// another sheet (nodejs-ios/cf-route.js); the first one per check shows as a toast in the GUI (App.jsx)
+// iOS: within a minute of a domain's passed check, a challenged request opens no new sheet: it is retried once
+// with the new clearance, or fails with a clear error (nodejs-ios/cf-route.js). The first error per check shows
+// as a toast in the GUI (App.jsx).
 const cfRoute = isIOS ? require("../nodejs-ios/cf-route") : null;
 const cfGuard = isIOS ? cfRoute.createVerificationGuard() : null;
-function cfStillBlocked(url) {
+function cfVerdict(config) {
   let domain;
   try {
-    domain = normalizeHostname(new URL(url).hostname).toLowerCase();
+    domain = normalizeHostname(new URL(config.url).hostname).toLowerCase();
   } catch (_) {
-    return null;
+    return "sheet";
   }
-  const error = cfGuard.stillBlocked(domain);
-  if (!error) return null;
+  const error = cfGuard.decide(domain, {
+    retried: !!config._retry,
+    cookie: cfRoute.cookieHeader(config.headers),
+  });
+  if (!(error instanceof Error)) return error;
   console.log("[ios] Cloudflare: still blocked after the check");
   if (error.notify)
     broadcast("mal-sync-notification", {
@@ -411,7 +415,13 @@ async function boot() {
         const reqTimeout = config.bridgeTimeout || 10000;
         const timeout = setTimeout(() => {
           broadcast("native-cancel", { requestIds: [requestId] });
-          finish(reject, new Error(`Native request timeout for ${config.url}`));
+          finish(
+            reject,
+            new Error(
+              // iOS: the URL may hold the user's search
+              isIOS ? "Native request timeout" : `Native request timeout for ${config.url}`,
+            ),
+          );
         }, reqTimeout);
 
         global.pendingRequests.set(requestId, {
@@ -532,13 +542,13 @@ async function boot() {
             throw error;
           }
         } catch (err) {
-          // iOS: the site's answer stands; only a request the app could not make goes out from Node
-          if (isIOS && err.response) throw err;
-          if (isIOS) console.warn("[ios] Native request failed, sending it from Node");
-          else
-            console.warn(
-              `[nativeAxiosAdapter] Native request failed for ${config.url} (${err.message}). Falling back to Node default HTTP adapter...`,
-            );
+          if (isIOS) {
+            if (!err.response) console.warn("[ios] Native request failed, sending it from Node");
+            return cfRoute.afterNativeFailure(err, () => defaultAdapter(config));
+          }
+          console.warn(
+            `[nativeAxiosAdapter] Native request failed for ${config.url} (${err.message}). Falling back to Node default HTTP adapter...`,
+          );
           try {
             return await defaultAdapter(config);
           } catch (fallbackErr) {
@@ -654,10 +664,23 @@ async function boot() {
           (config?.headers?.get && config.headers.get("referer")) ||
           "";
 
-        // iOS: still challenged after its check: an error, not another sheet that would pass and close again
-        if (isIOS && config?._retry && isCloudflareChallenge(response)) {
-          const blocked = cfStillBlocked(config.url);
-          if (blocked) return Promise.reject(blocked);
+        // iOS: challenged within a minute of its check: no new sheet, which would only pass and close again
+        if (isIOS && config && isCloudflareChallenge(response)) {
+          const verdict = cfVerdict(config);
+          if (verdict instanceof Error) return Promise.reject(verdict);
+          if (verdict === "retry") {
+            // Sent before it had the new clearance: once more with it
+            config._retry = true;
+            const headers =
+              typeof config.headers?.toJSON === "function"
+                ? config.headers.toJSON()
+                : { ...(config.headers || {}) };
+            for (const key of Object.keys(headers)) {
+              if (/^(cookie|user-agent)$/i.test(key)) delete headers[key];
+            }
+            config.headers = { ...headers, ...getHeaders(config.url, config.method) };
+            return global.axios(config);
+          }
         }
 
         if (
@@ -746,10 +769,8 @@ async function boot() {
   global.cloudflarebypass = async (targetUrl, silent, referer, userAgent) => {
     if (!targetUrl) return;
     const domain = normalizeHostname(new URL(targetUrl).hostname).toLowerCase();
-    if (isIOS) {
-      const blocked = cfStillBlocked(targetUrl);
-      if (blocked) throw blocked;
-    }
+    // iOS: its check passed within the minute; the caller retries with the new clearance (the interceptor decides then)
+    if (isIOS && cfGuard.recentlyPassed(domain)) return true;
     if (activeBypasses.has(domain)) return activeBypasses.get(domain);
 
     const bypassPromise = (async () => {
@@ -1393,6 +1414,7 @@ async function boot() {
       ).toLowerCase();
       const pairs = cookieString.split(";");
       let savedClearance = false;
+      let clearance = "";
 
       const expiry = Date.now() + 1000 * 60 * 60 * 24 * 30; // 30 days
       const upsertSql = `
@@ -1424,6 +1446,7 @@ async function boot() {
             Date.now().toString(),
           ]);
           savedClearance = true;
+          clearance = value;
           try {
             const proxyHeaders = require("../../../backend/utils/proxyHeaders");
             proxyHeaders.updateCache(
@@ -1532,7 +1555,7 @@ async function boot() {
         } catch (e) {}
       }
 
-      if (isIOS && savedClearance) cfGuard.passed(domain);
+      if (isIOS && savedClearance) cfGuard.passed(domain, clearance);
       res.json({ ok: true, result: { ok: savedClearance } });
     } catch (e) {
       res.status(500).json({ ok: false, error: e.message });
