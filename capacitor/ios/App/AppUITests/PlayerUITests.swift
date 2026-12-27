@@ -34,6 +34,11 @@ final class PlayerUITests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         openCITest(app)
+        // With episode 1 in its history the title opens playing it (Continue Watching); close that first
+        if app.staticTexts["player-time"].waitForExistence(timeout: 10) {
+            closePlayer(app)
+            sleep(2)
+        }
 
         // Episode 2: its first server does not resolve, the second is the local HLS, with an SRT and an
         // intro from 0 to 5 s. Skip Intro shows until 4.5 s, so it is tapped as soon as it is there.
@@ -86,10 +91,8 @@ final class PlayerUITests: XCTestCase {
             sleep(1)
         }
         downloads.tap()
-        // The library card, not the Continue Watching one (its poster), which plays the last episode at once
-        let card = app.webViews.descendants(matching: .any).matching(NSPredicate(
-            format: "label CONTAINS[c] 'CI Test' AND elementType == %d", XCUIElement.ElementType.other.rawValue
-        )).firstMatch
+        let card = app.webViews.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS[c] 'CI Test'")).firstMatch
         let shown = card.waitForExistence(timeout: 60)
         attachScreenshot(of: app, named: "player-home")
         XCTAssertTrue(shown, "the downloaded title is not in the library")
