@@ -50,7 +50,10 @@ const ViewLoading = () => (
 import { applyThemeVars } from "./utils/common";
 
 export default function App() {
-  const [history, setHistory] = useState([{ view: "home", params: {} }]);
+  // window.__STRAWVERSE_UITEST_VIEW__: set only by the iOS Debug build's UI test hook (CloudflareBypassPlugin.swift)
+  const [history, setHistory] = useState(() => [
+    window.__STRAWVERSE_UITEST_VIEW__ || { view: "home", params: {} },
+  ]);
   const [contentType, setContentType] = useState("Anime");
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [malLoggedIn, setMalLoggedIn] = useState(false);

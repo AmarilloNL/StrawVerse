@@ -8,23 +8,7 @@ final class PlayerUITests: XCTestCase {
     func testPlayDownloadedEpisode() throws {
         let app = XCUIApplication()
         app.launch()
-
-        // Home is the library and opens on its Watching tag; the title is under Downloads, the last tag,
-        // which may sit past the right edge of the tag row
-        let downloads = app.webViews.buttons.matching(NSPredicate(format: "label == 'Downloads'")).firstMatch
-        XCTAssertTrue(downloads.waitForExistence(timeout: 300), "no Downloads tag on Home")
-        let scrollRight = app.webViews.buttons.matching(NSPredicate(format: "label == 'Scroll right'")).firstMatch
-        for _ in 0..<5 where !downloads.isHittable && scrollRight.exists {
-            scrollRight.tap()
-            sleep(1)
-        }
-        downloads.tap()
-        let card = app.webViews.descendants(matching: .any)
-            .matching(NSPredicate(format: "label CONTAINS[c] 'CI Test'")).firstMatch
-        let shown = card.waitForExistence(timeout: 60)
-        attachScreenshot(of: app, named: "player-home")
-        XCTAssertTrue(shown, "the downloaded title is not in the library")
-        card.tap()
+        showDownloadedTitle(app).tap()
 
         tapPlay(app)
         // The saved second must land past the 5 s a resume goes back and before the last 15 s of the
@@ -45,6 +29,48 @@ final class PlayerUITests: XCTestCase {
         closePlayer(app)
         // The history save on close is a request to the backend; give it time before the app is stopped
         sleep(3)
+    }
+
+    /// The library card's remove and tag buttons each take a tap of at least 44 x 44 pt (Apple's minimum)
+    /// and do not overlap; their icons stay small.
+    func testLibraryCardButtons() throws {
+        let app = XCUIApplication()
+        app.launch()
+        _ = showDownloadedTitle(app)
+        let remove = app.webViews.buttons.matching(NSPredicate(format: "label == 'Remove from Library'")).firstMatch
+        let tag = app.webViews.buttons
+            .matching(NSPredicate(format: "label BEGINSWITH 'Tagged' OR label == 'Add tag to Library'")).firstMatch
+        XCTAssertTrue(remove.waitForExistence(timeout: 10), "no remove button on the library card")
+        XCTAssertTrue(tag.exists, "no tag button on the library card")
+        attachScreenshot(of: app, named: "layout-card")
+        let buttons = [("remove", remove.frame), ("tag", tag.frame)]
+        print("layout check library card: \(buttons)")
+        for (name, frame) in buttons {
+            XCTAssertGreaterThanOrEqual(frame.width, 44, "the \(name) button is narrower than 44 pt")
+            XCTAssertGreaterThanOrEqual(frame.height, 44, "the \(name) button is shorter than 44 pt")
+        }
+        XCTAssertFalse(buttons[0].1.insetBy(dx: 0.5, dy: 0.5).intersects(buttons[1].1.insetBy(dx: 0.5, dy: 0.5)),
+                       "the remove and tag buttons overlap")
+        XCTAssertTrue(remove.isHittable && tag.isHittable, "a card button cannot be tapped")
+    }
+
+    /// Home is the library and opens on its Watching tag; the title is under Downloads, the last tag,
+    /// which may sit past the right edge of the tag row. Returns the title's card.
+    private func showDownloadedTitle(_ app: XCUIApplication) -> XCUIElement {
+        let downloads = app.webViews.buttons.matching(NSPredicate(format: "label == 'Downloads'")).firstMatch
+        XCTAssertTrue(downloads.waitForExistence(timeout: 300), "no Downloads tag on Home")
+        let scrollRight = app.webViews.buttons.matching(NSPredicate(format: "label == 'Scroll right'")).firstMatch
+        for _ in 0..<5 where !downloads.isHittable && scrollRight.exists {
+            scrollRight.tap()
+            sleep(1)
+        }
+        downloads.tap()
+        let card = app.webViews.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS[c] 'CI Test'")).firstMatch
+        let shown = card.waitForExistence(timeout: 60)
+        attachScreenshot(of: app, named: "player-home")
+        XCTAssertTrue(shown, "the downloaded title is not in the library")
+        return card
     }
 
     /// The download step saved the episode's subtitles as subs/1Ep.en.srt and subs/1Ep.eng.vtt, each one cue

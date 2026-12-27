@@ -1,6 +1,7 @@
 import AVFoundation
 import Capacitor
 import UIKit
+import WebKit
 
 /// The plugin the GUI calls as `CloudflareBypass`, named after the Android one so the GUI needs no iOS branch
 /// (gui/src/utils/nativePlayer.js, nativeBridge.js). Every method answers: the Android-only ones resolve as
@@ -73,8 +74,14 @@ public class CloudflareBypassPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentInte
 
     #if DEBUG
     /// UI tests only: STRAWVERSE_UITEST_PLAY holds playVideo's options as JSON (gui/src/utils/nativePlayer.js),
-    /// played once the backend answers. Debug builds alone contain this, as with STRAWVERSE_SELFTEST_ALLOWED.
+    /// played once the backend answers. STRAWVERSE_UITEST_VIEW holds a GUI history entry as JSON, such as
+    /// {"view":"settings","params":{"tab":"appearance"}}, which App.jsx opens first instead of Home.
+    /// Debug builds alone contain this, as with STRAWVERSE_SELFTEST_ALLOWED.
     override public func load() {
+        if let view = ProcessInfo.processInfo.environment["STRAWVERSE_UITEST_VIEW"] {
+            bridge?.webView?.configuration.userContentController.addUserScript(WKUserScript(
+                source: "window.__STRAWVERSE_UITEST_VIEW__ = \(view);", injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         guard let json = ProcessInfo.processInfo.environment["STRAWVERSE_UITEST_PLAY"],
               let options = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] else { return }
         Task { @MainActor in

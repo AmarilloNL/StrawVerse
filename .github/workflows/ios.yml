@@ -640,12 +640,14 @@ jobs:
           echo "self-test flag in the app binary: Debug $debug_hits, Release $release_hits"
           [ "$debug_hits" -ge 1 ] || { echo "::error::The Debug app does not set the self-test flag"; failed=1; }
           [ "$release_hits" = 0 ] || { echo "::error::The Release app contains the self-test flag"; failed=1; }
-          # The player UI test's launch hook (CloudflareBypassPlugin.swift) is Debug-only too
-          debug_hook=$(cat "$debug_app/App" "$debug_app"/*.dylib 2> /dev/null | grep -a -c STRAWVERSE_UITEST_PLAY || true)
-          release_hook=$(cat "$app/App" "$app"/*.dylib 2> /dev/null | grep -a -c STRAWVERSE_UITEST_PLAY || true)
-          echo "UI test play hook in the app binary: Debug $debug_hook, Release $release_hook"
-          [ "$debug_hook" -ge 1 ] || { echo "::error::The Debug app does not contain the UI test play hook"; failed=1; }
-          [ "$release_hook" = 0 ] || { echo "::error::The Release app contains the UI test play hook"; failed=1; }
+          # The UI tests' launch hooks (CloudflareBypassPlugin.swift) are Debug-only too
+          for hook in STRAWVERSE_UITEST_PLAY STRAWVERSE_UITEST_VIEW; do
+            debug_hook=$(cat "$debug_app/App" "$debug_app"/*.dylib 2> /dev/null | grep -a -c "$hook" || true)
+            release_hook=$(cat "$app/App" "$app"/*.dylib 2> /dev/null | grep -a -c "$hook" || true)
+            echo "$hook in the app binary: Debug $debug_hook, Release $release_hook"
+            [ "$debug_hook" -ge 1 ] || { echo "::error::The Debug app does not contain $hook"; failed=1; }
+            [ "$release_hook" = 0 ] || { echo "::error::The Release app contains $hook"; failed=1; }
+          done
           exit $failed
 
       - name: Upload the IPA
