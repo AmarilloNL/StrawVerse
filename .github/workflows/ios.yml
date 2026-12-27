@@ -380,7 +380,7 @@ jobs:
           exit $status
 
       # The in-app download path end to end: download, remuxMedia, the JS remux worker, Documents.
-      # The runner serves the fixtures (Big Buck Bunny, CC BY 3.0) as a local HLS stream, three 10 s
+      # The runner serves the fixtures (Big Buck Bunny, CC BY 3.0) as a local HLS stream, six 10 s
       # segments with a splice between each, and a CI-only extension (copied into the app's data here,
       # never shipped) hands that stream to the download API the GUI uses. Logs counts and codes only.
       - name: Download through the backend into Documents
@@ -401,12 +401,16 @@ jobs:
 
           hls="$RUNNER_TEMP/hls"
           mkdir -p "$hls"
-          cp capacitor/test-fixtures/js-remux/bbb-a.ts "$hls/seg0.ts"
-          cp capacitor/test-fixtures/js-remux/bbb-b.ts "$hls/seg1.ts"
-          cp capacitor/test-fixtures/js-remux/bbb-a.ts "$hls/seg2.ts"
-          printf '%s\n' '#EXTM3U' '#EXT-X-VERSION:3' '#EXT-X-TARGETDURATION:10' '#EXT-X-MEDIA-SEQUENCE:0' \
-            '#EXTINF:10.0,' seg0.ts '#EXT-X-DISCONTINUITY' '#EXTINF:10.0,' seg1.ts \
-            '#EXT-X-DISCONTINUITY' '#EXTINF:10.0,' seg2.ts '#EXT-X-ENDLIST' > "$hls/ci.m3u8"
+          # 60 s, so the player test's resume point and its close stay well inside the episode
+          { printf '%s\n' '#EXTM3U' '#EXT-X-VERSION:3' '#EXT-X-TARGETDURATION:10' '#EXT-X-MEDIA-SEQUENCE:0'
+            for i in 0 1 2 3 4 5; do
+              cp "capacitor/test-fixtures/js-remux/bbb-$([ $((i % 2)) = 0 ] && echo a || echo b).ts" "$hls/seg$i.ts"
+              [ "$i" = 0 ] || echo '#EXT-X-DISCONTINUITY'
+              printf '%s\n' '#EXTINF:10.0,' "seg$i.ts"
+            done
+            echo '#EXT-X-ENDLIST'; } > "$hls/ci.m3u8"
+          # The streamed episode's side-loaded subtitle (PlayerUITests)
+          cp capacitor/test-fixtures/js-remux/sample.srt "$hls/ci.srt"
           python3 -m http.server 18546 --bind 127.0.0.1 --directory "$hls" > /dev/null 2>&1 &
           http_pid=$!
           trap 'kill "$http_pid" 2> /dev/null || true' EXIT
@@ -464,10 +468,12 @@ jobs:
           [ "$leftover" = 0 ] || fail "The download left .ts, .part or .remux.* files"
           [ "$backup" = excluded ] || fail "Documents is not excluded from backup"
           [ -x "$RUNNER_TEMP/check-mp4" ] || swiftc -swift-version 5 -O capacitor/ios/scripts/check-mp4.swift -o "$RUNNER_TEMP/check-mp4"
-          "$RUNNER_TEMP/check-mp4" "$(find "$docs" -type f -name '*.mp4')" 30 video+audio
+          "$RUNNER_TEMP/check-mp4" "$(find "$docs" -type f -name '*.mp4')" 60 video+audio
 
       # The native player on the episode the download step left in Documents: it appears, plays,
-      # closes, and resumes. The runner then reads the saved position back and logs that number only.
+      # closes, and resumes. Then a streamed episode of the same local HLS (the CI extension): Skip
+      # Intro, the side-loaded subtitle, and an episode with no working server. The runner then reads
+      # the saved position back and logs that number only.
       - name: Play the downloaded episode (PlayerUITests)
         if: always() && steps.download.outcome == 'success'
         timeout-minutes: 15
@@ -475,13 +481,17 @@ jobs:
         env:
           UDID: ${{ steps.sim.outputs.udid }}
         run: |
+          # The download step's local HLS, again for the streamed episode
+          python3 -m http.server 18546 --bind 127.0.0.1 --directory "$RUNNER_TEMP/hls" > /dev/null 2>&1 &
+          http_pid=$!
+          trap 'kill "$http_pid" 2> /dev/null || true' EXIT
           xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug \
             -destination "id=$UDID,arch=$(uname -m)" -derivedDataPath build \
             -resultBundlePath "$RUNNER_TEMP/PlayerUITests.xcresult" \
             CODE_SIGNING_ALLOWED=NO -only-testing:AppUITests/PlayerUITests \
             test-without-building > "$GITHUB_WORKSPACE/logs/xcodebuild-playertest.log" 2>&1 \
             && status=0 || status=$?
-          grep -E "Test Case|Executed|error:|\*\* TEST|position" "$GITHUB_WORKSPACE/logs/xcodebuild-playertest.log" || tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-playertest.log"
+          grep -E "Test Case|Executed|error:|\*\* TEST|position|legible" "$GITHUB_WORKSPACE/logs/xcodebuild-playertest.log" || tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-playertest.log"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/PlayerUITests.xcresult" --output-path "$RUNNER_TEMP/player-attachments" \
             && python3 -c '
           import json, shutil, sys
@@ -623,14 +633,15 @@ jobs:
       # Node 24: the backend requires ESM-only packages (got), which Node 18 can only load from the app's bundle.
       # The pass count must match the file's tests: a load error the backend's fatal handlers swallow
       # would otherwise report ok with fewer tests.
-      - name: remuxMedia iOS branch (remux.ios.test.js, with and without --jitless)
+      - name: Backend iOS branches (remuxMedia, m3u8 proxy, HLS subtitles; with and without --jitless)
         run: |
-          file=backend/utils/ffmpeg/remux.ios.test.js
-          expected=$(grep -cE '^test\(' "$file")
-          for jit in "" --jitless; do
-            node $jit --require ./backend/utils/testSetup.js --test --test-reporter=spec "$file" | tee "$RUNNER_TEMP/remux-ios.txt"
-            grep -qx "ℹ pass $expected" "$RUNNER_TEMP/remux-ios.txt" \
-              || { echo "::error::remux.ios.test.js ${jit:-(JIT)}: expected $expected passing tests"; exit 1; }
+          for file in backend/utils/ffmpeg/remux.ios.test.js backend/routes/kwikIv.ios.test.js backend/utils/ios/hlsSubtitles.test.js; do
+            expected=$(grep -cE '^test\(' "$file")
+            for jit in "" --jitless; do
+              node $jit --require ./backend/utils/testSetup.js --test --test-reporter=spec "$file" | tee "$RUNNER_TEMP/backend-ios.txt"
+              grep -qx "ℹ pass $expected" "$RUNNER_TEMP/backend-ios.txt" \
+                || { echo "::error::$file ${jit:-(JIT)}: expected $expected passing tests"; exit 1; }
+            done
           done
 
       - uses: actions/setup-node@v7
@@ -640,7 +651,7 @@ jobs:
       - name: JS remux unit tests (Node 18, --jitless)
         run: |
           node --version
-          tests="capacitor/www/nodejs-ios/js-remux.test.js capacitor/www/nodejs-ios/js-remux-worker.test.js capacitor/www/nodejs-ios/no-icu-text-decoder.test.js"
+          tests="capacitor/www/nodejs-ios/js-remux.test.js capacitor/www/nodejs-ios/js-remux-worker.test.js capacitor/www/nodejs-ios/no-icu-text-decoder.test.js backend/utils/ios/hlsSubtitles.test.js"
           node --test $tests
           node --jitless --test $tests
 
