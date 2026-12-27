@@ -54,6 +54,51 @@ final class PlayerUITests: XCTestCase {
         XCTAssertTrue(remove.isHittable && tag.isHittable, "a card button cannot be tapped")
     }
 
+    /// At the narrowest card setting (12 per row) the two buttons shrink to fit: both hit boxes stay inside
+    /// their own card, so a tap never lands on a neighbouring card's button, and they still do not overlap.
+    func testLibraryCardButtonsOnNarrowCards() throws {
+        let app = XCUIApplication()
+        app.launch()
+        _ = showDownloadedTitle(app)
+        setSetting("catalogColumns", "12")
+        addTeardownBlock { self.setSetting("catalogColumns", "auto") }
+        app.terminate()
+        app.launch()
+        _ = showDownloadedTitle(app)
+        // The poster (its alt text is the title) is the card's top part, where the buttons sit
+        let poster = app.webViews.images.matching(NSPredicate(format: "label == 'CI Test'")).firstMatch
+        let remove = app.webViews.buttons.matching(NSPredicate(format: "label == 'Remove from Library'")).firstMatch
+        let tag = app.webViews.buttons
+            .matching(NSPredicate(format: "label BEGINSWITH 'Tagged' OR label == 'Add tag to Library'")).firstMatch
+        XCTAssertTrue(poster.waitForExistence(timeout: 10), "no poster on the library card")
+        XCTAssertTrue(remove.exists && tag.exists, "no remove or tag button on the library card")
+        attachScreenshot(of: app, named: "layout-card-narrow")
+        let card = poster.frame.insetBy(dx: -1, dy: -1) // frames are rounded to whole points
+        let buttons = [("remove", remove.frame), ("tag", tag.frame)]
+        print("layout check narrow library card: poster \(poster.frame), \(buttons)")
+        for (name, frame) in buttons {
+            XCTAssertTrue(card.contains(frame), "the \(name) button reaches outside its card")
+        }
+        XCTAssertFalse(buttons[0].1.insetBy(dx: 0.5, dy: 0.5).intersects(buttons[1].1.insetBy(dx: 0.5, dy: 0.5)),
+                       "the remove and tag buttons overlap")
+    }
+
+    /// Saves one setting through the app's backend (the GUI's update-setting route, nativeBridge.js).
+    private func setSetting(_ key: String, _ value: String) {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:9545/api/settings/update")!)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["args": [key, value]])
+        let done = DispatchSemaphore(value: 0)
+        var status = 0
+        URLSession.shared.dataTask(with: request) { _, response, _ in
+            status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            done.signal()
+        }.resume()
+        _ = done.wait(timeout: .now() + 30)
+        XCTAssertEqual(status, 200, "the backend did not save \(key)")
+    }
+
     /// Home is the library and opens on its Watching tag; the title is under Downloads, the last tag,
     /// which may sit past the right edge of the tag row. Returns the title's card.
     private func showDownloadedTitle(_ app: XCUIApplication) -> XCUIElement {
