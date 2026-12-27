@@ -25,10 +25,11 @@ final class PlayerUITests: XCTestCase {
         card.tap()
 
         tapPlay(app)
-        // No screenshots here (each takes about 5 s): the saved second must land past the 5 s a resume
-        // goes back and before the last 15 s of the 30 s episode, which start over
+        // The saved second must land past the 5 s a resume goes back and before the last 15 s of the
+        // 30 s episode, which start over. No screenshots here (each takes about 5 s); the close's tap
+        // pauses about 2 s after the position is read.
         let time = waitForPlayer(app, screenshot: false)
-        XCTAssertTrue(waitForPosition(time, above: 2, within: 20), "playback did not pass 2 s within 20 s")
+        XCTAssertTrue(waitForPosition(time, above: 7, within: 30), "playback did not pass 7 s within 30 s")
         closePlayer(app)
 
         // The next Play resumes where it was closed
