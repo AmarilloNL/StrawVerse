@@ -431,6 +431,10 @@ jobs:
             sleep 2
           done
           echo "health: 200"
+          # Intros skip on their own by default; the player UI test taps Skip Intro itself
+          status=$(api -X POST -d '{"key":"autoSkipIntro","value":false}' "$base/api/settings/update")
+          echo "autoSkipIntro off: HTTP $status"
+          [ "$status" = 200 ] || fail "Could not turn autoSkipIntro off"
 
           backup=no
           xattr -p com.apple.metadata:com_apple_backup_excludeItem "$docs" > /dev/null 2>&1 && backup=excluded
