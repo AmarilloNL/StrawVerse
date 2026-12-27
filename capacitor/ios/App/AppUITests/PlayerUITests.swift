@@ -102,7 +102,13 @@ final class PlayerUITests: XCTestCase {
     private func tapEpisode(_ app: XCUIApplication, label: String, title: String? = nil) {
         let button = app.webViews.descendants(matching: .any)
             .matching(NSPredicate(format: "label ==[c] %@ OR label == %@", label, title ?? "Play \(label)")).firstMatch
-        let found = button.waitForExistence(timeout: 60)
+        var found = button.waitForExistence(timeout: 60)
+        // The page loads its episode list more than once, so the first button can go away again
+        for _ in 0..<3 where found {
+            sleep(3)
+            found = button.waitForExistence(timeout: 30)
+            if found && button.isHittable { break }
+        }
         if !found {
             attachScreenshot(of: app, named: "player-no-\(label.lowercased().replacingOccurrences(of: " ", with: "-"))-button")
             print(app.debugDescription)
