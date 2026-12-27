@@ -122,6 +122,8 @@ global.PORT = PORT;
 
 const sseClients = new Set();
 let pendingBypassRequest = null;
+// iOS: when each domain's verification sheet was last closed; the waits for its cookie end then
+const cfCancelledAt = new Map();
 const activeBypasses = new Map();
 let PageHistory = [];
 global.pendingRequests = new Map();
@@ -620,13 +622,17 @@ async function boot() {
           shouldBypassUrl(config.url, reqReferer, response)
         ) {
           config._retry = true;
-          console.log(
-            `[android] Cloudflare challenge (status: ${response.status}) for ${config.url}. Retrying with bypass...`,
-          );
-          console.log(
-            `[android] Initial request headers:`,
-            JSON.stringify(config.headers || {}),
-          );
+          // iOS: no URLs with queries or cookie headers in the log
+          if (isIOS) console.log("[ios] Cloudflare challenge: asking for the check");
+          if (!isIOS)
+            console.log(
+              `[android] Cloudflare challenge (status: ${response.status}) for ${config.url}. Retrying with bypass...`,
+            );
+          if (!isIOS)
+            console.log(
+              `[android] Initial request headers:`,
+              JSON.stringify(config.headers || {}),
+            );
           try {
             const referer =
               config.headers?.Referer || config.headers?.referer || "";
@@ -636,10 +642,11 @@ async function boot() {
               "";
             await global.cloudflarebypass(config.url, true, referer, ua);
             const newHeaders = getHeaders(config.url, config.method);
-            console.log(
-              `[android] Freshly fetched bypass headers:`,
-              JSON.stringify(newHeaders),
-            );
+            if (!isIOS)
+              console.log(
+                `[android] Freshly fetched bypass headers:`,
+                JSON.stringify(newHeaders),
+              );
             const retryHeaders =
               typeof config.headers?.toJSON === "function"
                 ? config.headers.toJSON()
@@ -654,10 +661,11 @@ async function boot() {
               ...retryHeaders,
               ...newHeaders,
             };
-            console.log(
-              `[android] Final retry request headers:`,
-              JSON.stringify(config.headers),
-            );
+            if (!isIOS)
+              console.log(
+                `[android] Final retry request headers:`,
+                JSON.stringify(config.headers),
+              );
             return global.axios(config);
           } catch (bypassErr) {
             return Promise.reject(bypassErr);
@@ -694,6 +702,7 @@ async function boot() {
     if (activeBypasses.has(domain)) return activeBypasses.get(domain);
 
     const bypassPromise = (async () => {
+      const started = Date.now();
       try {
         await dbRun(
           "DELETE FROM cookie WHERE id IN (?, ?) OR ((name IN ('cf_clearance', 'cf_user_agent') OR name LIKE 'sec-ch-ua%') AND LTRIM(?, '.') = LTRIM(domain, '.'))",
@@ -711,6 +720,8 @@ async function boot() {
       try {
         for (let i = 0; i < 120; i++) {
           await new Promise((resolve) => setTimeout(resolve, 1000));
+          if (isIOS && (cfCancelledAt.get(domain) || 0) >= started)
+            throw new Error("Cloudflare verification cancelled");
           const row = await queryOne(
             "SELECT value FROM cookie WHERE id = ? OR (name = 'cf_clearance' AND LTRIM(?, '.') = LTRIM(domain, '.')) ORDER BY CAST(expirationDate AS REAL) DESC LIMIT 1",
             [`${domain}-cf_clearance`, domain],
@@ -742,15 +753,6 @@ async function boot() {
         activeBypasses.delete(domain);
     }
   };
-  if (isIOS) {
-    // Android solves the Cloudflare check in a native WebView; iOS has none yet.
-    global.cloudflarebypass = async () => {
-      throw new Error(
-        "This source needs a Cloudflare check, which the iOS app does not support yet",
-      );
-    };
-  }
-
   const express = require("express");
   const appExpress = express();
 
@@ -1251,12 +1253,7 @@ async function boot() {
   });
 
   router.post("/api/cf-bypass", async (req, res) => {
-    if (isIOS) {
-      return res.json({
-        ok: true,
-        result: { ok: false, success: false, reason: "unsupported" },
-      });
-    }
+    const started = Date.now();
     try {
       const [targetUrl, referer, userAgent] = req.body.args || [];
       if (!targetUrl)
@@ -1268,6 +1265,12 @@ async function boot() {
 
       for (let i = 0; i < 15; i++) {
         await new Promise((resolve) => setTimeout(resolve, 1000));
+        if (isIOS && (cfCancelledAt.get(domain) || 0) >= started) {
+          return res.json({
+            ok: true,
+            result: { ok: false, success: false, reason: "cancelled" },
+          });
+        }
         const row = await queryOne(
           "SELECT value, expirationDate, local_saved_at FROM cookie WHERE id = ? OR (name = 'cf_clearance' AND LTRIM(?, '.') = LTRIM(domain, '.')) ORDER BY CAST(expirationDate AS REAL) DESC LIMIT 1",
           [`${domain}-cf_clearance`, domain],
@@ -1290,6 +1293,21 @@ async function boot() {
       res.status(500).json({ ok: false, error: e.message });
     }
   });
+
+  if (isIOS) {
+    // The verification sheet was closed (CloudflareBypassPlugin.swift)
+    router.post("/api/cf-bypass/cancel", (req, res) => {
+      try {
+        const domain = normalizeHostname(
+          new URL(req.body.args?.[0]).hostname,
+        ).toLowerCase();
+        cfCancelledAt.set(domain, Date.now());
+        res.json({ ok: true, result: { ok: true } });
+      } catch (_) {
+        res.status(400).json({ ok: false, error: "A URL is required" });
+      }
+    });
+  }
 
   router.post("/api/cf-bypass/save", async (req, res) => {
     try {

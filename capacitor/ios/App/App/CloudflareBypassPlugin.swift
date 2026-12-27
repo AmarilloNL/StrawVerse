@@ -19,6 +19,7 @@ public class CloudflareBypassPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentInte
     private var player: PlayerController?
     private var playRequest = 0
     private var document: UIDocumentInteractionController?
+    private var verifications = VerificationQueue<CAPPluginCall>()
 
     /// Opens an episode in the native player, with the options PlayerActivity takes. A downloaded episode is
     /// the backend's `/video` route; a stream tries the episode's servers in order until one plays.
@@ -146,9 +147,53 @@ public class CloudflareBypassPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentInte
         }
     }
 
-    /// The Cloudflare check sheet is not on iOS yet; the iOS backend never asks for it.
+    /// The Cloudflare check: the page in a sheet the user passes themselves, then that host's cookies and the
+    /// sheet's UA for /api/cf-bypass/save (nativeBridge.js). One sheet at a time; a second call for a domain
+    /// gets the first one's answer. Close rejects, and ends the backend's wait for the cookie.
     @objc func bypass(_ call: CAPPluginCall) {
-        call.reject("unsupported")
+        guard let text = call.getString("url"), !text.isEmpty else { return call.reject("URL is required") }
+        guard let url = URL(string: text), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              let host = url.host?.lowercased(), !host.isEmpty else {
+            return call.reject("Only http and https pages can be checked")
+        }
+        // The backend's domain (main.js normalizeHostname)
+        let domain = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        Task { @MainActor in
+            if verifications.add(call, for: domain) { showVerification(call) }
+        }
+    }
+
+    @MainActor private func showVerification(_ call: CAPPluginCall) {
+        guard let url = URL(string: call.getString("url") ?? ""), let presenter = topViewController() else {
+            return finishVerification(nil, url: call.getString("url"), error: "No view to show the verification on")
+        }
+        let sheet = VerificationViewController(url: url, referer: call.getString("referer"),
+                                               userAgent: call.getString("userAgent")) { [weak self] result in
+            self?.finishVerification(result, url: url.absoluteString)
+        }
+        let navigation = UINavigationController(rootViewController: sheet)
+        navigation.modalPresentationStyle = .fullScreen
+        NSLog("[cf] sheet opened")
+        if let transition = presenter.transitionCoordinator {
+            transition.animate(alongsideTransition: nil) { _ in presenter.present(navigation, animated: true) }
+        } else {
+            presenter.present(navigation, animated: true)
+        }
+    }
+
+    @MainActor private func finishVerification(_ result: VerificationViewController.Result?, url: String?,
+                                               error: String = "Cloudflare verification cancelled") {
+        let (calls, next) = verifications.finish()
+        if let result {
+            NSLog("[cf] verified: %ld cookies", result.cookies.components(separatedBy: "; ").count)
+            calls.forEach { $0.resolve(["cookies": result.cookies, "userAgent": result.userAgent, "clientHints": [String: String]()]) }
+        } else {
+            NSLog("[cf] cancelled")
+            calls.forEach { $0.reject(error) }
+            // The backend waits up to two minutes for the cookie otherwise (main.js)
+            if let url { Task { _ = try? await BackendClient.post(path: "/api/cf-bypass/cancel", json: ["args": [url]]) } }
+        }
+        if let next { showVerification(next) }
     }
 
     @objc func openSystemBrowser(_ call: CAPPluginCall) {
