@@ -114,6 +114,83 @@ final class CloudflareBypassPluginTests: XCTestCase {
         }
     }
 
+    func testStreamGoesThroughTheProxyWithItsSubtitles() throws {
+        let subtitles: [[String: Any]] = [["url": "https://cdn.test/en.vtt", "lang": "English"], ["lang": "no url"]]
+        let url = try XCTUnwrap(PlaybackItem.proxyURL(
+            stream: "https://cdn.test/a/master.m3u8?token=1+2", isM3U8: false,
+            headers: ["Referer": "https://site.test/"], subtitles: subtitles, languages: ["English"]))
+        XCTAssertEqual(url.host, "127.0.0.1")
+        XCTAssertEqual(url.port, 9545)
+        XCTAssertEqual(url.path, "/api/stream/m3u8")
+        // "+" is encoded: Express would read it as a space
+        XCTAssertTrue(url.absoluteString.contains("token%3D1%2B2"))
+        let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
+        XCTAssertEqual(value("url"), "https://cdn.test/a/master.m3u8?token=1+2")
+        XCTAssertEqual(value("referer"), "https://site.test/")
+        let subs = try XCTUnwrap(JSONSerialization.jsonObject(with: Data((value("subs") ?? "").utf8)) as? [[String: String]])
+        XCTAssertEqual(subs.map { $0["url"] }, ["https://cdn.test/en.vtt"])
+        XCTAssertEqual(value("subLangs"), #"["English"]"#)
+
+        // Not HLS: the segment proxy, no subtitles; Android's default referer
+        let mp4 = try XCTUnwrap(PlaybackItem.proxyURL(stream: "https://cdn.test/v.mp4", isM3U8: false, headers: [:],
+                                                      subtitles: subtitles, languages: []))
+        XCTAssertEqual(mp4.path, "/api/stream/segment")
+        XCTAssertFalse(mp4.absoluteString.contains("subs="))
+        XCTAssertTrue(mp4.absoluteString.contains("referer=https%3A%2F%2Fmegaplay.buzz%2F"))
+        // The flag counts when the URL does not say m3u8
+        XCTAssertEqual(PlaybackItem.proxyURL(stream: "https://cdn.test/play", isM3U8: true, headers: [:], subtitles: [],
+                                             languages: [])?.path, "/api/stream/m3u8")
+        // The backend's own URLs as they are; other loopback ports (the CI's HLS) through the proxy
+        XCTAssertEqual(PlaybackItem.proxyURL(stream: "/video?path=x", isM3U8: false, headers: [:], subtitles: [],
+                                             languages: [])?.absoluteString, "http://127.0.0.1:9545/video?path=x")
+        XCTAssertEqual(PlaybackItem.proxyURL(stream: "http://127.0.0.1:18546/ci.m3u8", isM3U8: true, headers: [:],
+                                             subtitles: [], languages: [])?.path, "/api/stream/m3u8")
+        XCTAssertNil(PlaybackItem.proxyURL(stream: "file:///etc/hosts", isM3U8: false, headers: [:], subtitles: [], languages: []))
+    }
+
+    func testNextEpisodeComesFromTheEpisodeList() throws {
+        let list = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(#"""
+        [{"id":"ep-3","number":3},{"id":"ep-1","number":1},{"id":2,"number":"2"}]
+        """#.utf8)) as? [[String: Any]])
+        let episode = EpisodeRequest(type: "Anime", animeId: "show", episodeId: "ep-1", number: 1, downloaded: false,
+                                     subdub: "sub", provider: "anime", title: "Show", image: "", malid: "",
+                                     languages: ["English"])
+        let second = try XCTUnwrap(episode.next(in: list))
+        XCTAssertEqual(second.episodeId, "2")
+        XCTAssertEqual(second.number, 2)
+        XCTAssertEqual(second.history.number, 2)
+        XCTAssertEqual(second.next(in: list)?.episodeId, "ep-3")
+        XCTAssertNil(second.next(in: list)?.next(in: list))
+        XCTAssertNil(episode.next(in: []))
+        // A media type in place of the provider is left out, as on Android
+        XCTAssertNil(episode.watchBody["provider"])
+        XCTAssertEqual(episode.watchBody["ep"] as? String, "ep-1")
+        XCTAssertEqual(episode.watchBody["Downloaded"] as? Bool, false)
+        let skips: [[String: Any]] = [["skip_type": "mixed-op", "interval": ["start_time": 0, "end_time": 5]],
+                                      ["skip_type": "ed", "interval": ["start_time": 1300, "end_time": 1390]]]
+        XCTAssertEqual(PlaybackItem.skipRanges(["skipTimes": skips]).map(\.isIntro), [true, false])
+    }
+
+    // Next Episode saves this episode's position before the next one starts
+    func testNextEpisodeSavesTheCurrentOneFirst() {
+        let item = PlaybackItem(url: URL(string: "http://127.0.0.1:9545/api/stream/m3u8?url=a")!, resumeSec: 0, skipTimes: [],
+                                subtitlesNote: "side-loaded by the m3u8 proxy")
+        let history = HistoryInfo(mediaId: "show", type: "Anime", title: "Show", number: 1, image: "", provider: "p", malid: "")
+        let controller = PlayerController(item: item, history: history, speed: 1)
+        var saved: [Double] = []
+        controller.saveHistory = { saved.append($0["number"] as? Double ?? -1) }
+        controller.position = { (current: 600, duration: 1440) }
+        let next = HistoryInfo(mediaId: "show", type: "Anime", title: "Show", number: 2, image: "", provider: "p", malid: "")
+        controller.load(item.replacing(url: URL(string: "http://127.0.0.1:9545/api/stream/m3u8?url=b")!, resumeSec: 0),
+                        history: next)
+        XCTAssertEqual(saved, [1])
+        XCTAssertFalse(controller.started)
+        controller.position = { (current: 30, duration: 1440) }
+        controller.close()
+        XCTAssertEqual(saved, [1, 2])
+    }
+
     private func object(_ text: String) throws -> [String: Any] {
         try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
     }

@@ -1,3 +1,4 @@
+import AVFoundation
 import Capacitor
 import UIKit
 
@@ -19,41 +20,40 @@ public class CloudflareBypassPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentInte
     private var playRequest = 0
     private var document: UIDocumentInteractionController?
 
-    /// Opens an episode in the native player, with the options PlayerActivity takes. Downloaded episodes only
-    /// for now: the backend resolves them to its `/video` route and returns the saved position.
+    /// Opens an episode in the native player, with the options PlayerActivity takes. A downloaded episode is
+    /// the backend's `/video` route; a stream tries the episode's servers in order until one plays.
     @objc func playVideo(_ call: CAPPluginCall) {
-        let mediaType = call.getString("type") ?? "Anime"
-        let animeId = call.getString("animeId") ?? ""
-        let number = call.getDouble("episodeNumber") ?? 0
-        let subdub = call.getString("subdub") ?? "sub"
+        let episode = EpisodeRequest(
+            type: call.getString("type") ?? "Anime", animeId: call.getString("animeId") ?? "",
+            episodeId: call.getString("episodeId") ?? "", number: call.getDouble("episodeNumber") ?? 0,
+            downloaded: call.getBool("downloaded") ?? false, subdub: call.getString("subdub") ?? "sub",
+            provider: call.getString("provider") ?? "", title: call.getString("animeTitle") ?? "",
+            image: call.getString("image") ?? "", malid: call.getString("malid") ?? "",
+            languages: call.getArray("preferredSubtitleLanguages", String.self) ?? ["English"])
         let speed = Float(call.getDouble("playerSpeed") ?? 1)
-        let history = HistoryInfo(mediaId: animeId, type: mediaType, title: call.getString("animeTitle") ?? "",
-                                  number: number, image: call.getString("image") ?? "",
-                                  provider: call.getString("provider") ?? "", malid: call.getString("malid") ?? "")
-        guard call.getBool("downloaded") ?? false else {
-            DispatchQueue.main.async { self.showMessage("Only downloaded episodes play on iOS for now.") }
-            call.reject("unsupported")
-            return
-        }
+        // nativePlayer.js sends the list as a JSON string
+        let episodes = (call.getString("episodesList")?.data(using: .utf8))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] }
+            ?? call.options["episodesList"] as? [[String: Any]] ?? []
+        let autoSkipIntro = call.getBool("autoSkipIntro") ?? false
+        let autoPlayNext = call.getBool("autoPlayNextEpisode") ?? true
         Task { @MainActor in
             playRequest += 1
             let request = playRequest
             player?.close()
             do {
-                let watch = try await BackendClient.post(path: "/api/watch", json: [
-                    "type": mediaType, "ep": animeId, "epNum": number, "Downloaded": true, "subdub": subdub,
-                ])
-                let progress = try? await BackendClient.get(path: "/api/history/progress",
-                                                            query: ["mediaId": animeId, "type": mediaType])
+                let opened = try await resolveEpisode(episode)
                 // A second Play while this one resolved: that one opens
                 guard request == playRequest else { return call.reject("Replaced by a newer Play") }
-                guard let item = PlaybackItem.downloaded(watch: watch, progress: progress, episodeNumber: number) else {
-                    NSLog("[player] no local file for this episode")
-                    showMessage("No video sources found for this episode.")
-                    return call.reject("No video sources found")
+                guard let (item, servers) = opened else {
+                    showMessage(episode.downloaded ? "No video sources found for this episode." : "No working server found")
+                    return call.reject(episode.downloaded ? "No video sources found" : "No working server found")
                 }
                 guard let presenter = topViewController() else { return call.reject("No view to show the player on") }
-                let controller = PlayerController(item: item, history: history, speed: speed)
+                let controller = PlayerController(item: item, history: episode.history, speed: speed)
+                controller.autoSkipIntro = autoSkipIntro
+                controller.autoPlayNext = autoPlayNext
+                wire(controller, episode, servers, episodes)
                 controller.onClose = { [weak self, weak controller] in
                     if let self, self.player === controller { self.player = nil }
                 }
@@ -70,6 +70,65 @@ public class CloudflareBypassPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentInte
                 guard request == playRequest else { return call.reject("Replaced by a newer Play") }
                 showMessage("The episode could not be loaded.")
                 call.reject(error.localizedDescription)
+            }
+        }
+    }
+
+    /// The item to open, and for a stream the servers left to fall back on; nil when nothing plays.
+    @MainActor private func resolveEpisode(_ episode: EpisodeRequest) async throws -> (PlaybackItem, StreamServers?)? {
+        let watch = try await BackendClient.post(path: "/api/watch", json: episode.watchBody)
+        let progress = try? await BackendClient.get(path: "/api/history/progress",
+                                                    query: ["mediaId": episode.animeId, "type": episode.type])
+        if episode.downloaded {
+            guard let item = PlaybackItem.downloaded(watch: watch, progress: progress, episodeNumber: episode.number) else {
+                NSLog("[player] no local file for this episode")
+                return nil
+            }
+            return (item, nil)
+        }
+        let servers = StreamServers(watch: watch, episode: episode)
+        guard let url = await servers.next() else {
+            NSLog("[player] no working server")
+            return nil
+        }
+        return (PlaybackItem.stream(url: url, watch: watch, progress: progress, episodeNumber: episode.number), servers)
+    }
+
+    /// A failed stream moves on to the next server; Next Episode resolves the next episode the same way and plays
+    /// it in the same player, after this one's history is saved.
+    @MainActor private func wire(_ controller: PlayerController, _ episode: EpisodeRequest, _ servers: StreamServers?,
+                                 _ episodes: [[String: Any]]) {
+        controller.onItemFailed = nil
+        if let servers {
+            controller.onItemFailed = { [weak controller] in
+                guard let controller else { return }
+                Task { @MainActor in
+                    guard let url = await servers.next() else {
+                        NSLog("[player] no working server left")
+                        return controller.fail("No working server found")
+                    }
+                    controller.load(controller.item.replacing(url: url, resumeSec: controller.retryPoint))
+                }
+            }
+        }
+        controller.onNext = nil
+        guard let next = episode.next(in: episodes) else { return }
+        controller.onNext = { [weak self, weak controller] in
+            guard let self, let controller else { return }
+            controller.onNext = nil // one switch at a time
+            Task { @MainActor in
+                do {
+                    guard let (item, servers) = try await self.resolveEpisode(next) else {
+                        return controller.fail(next.downloaded ? "No video sources found for this episode."
+                                                               : "No working server found")
+                    }
+                    guard !controller.isClosed else { return }
+                    controller.load(item, history: next.history)
+                    self.wire(controller, next, servers, episodes)
+                } catch {
+                    NSLog("[player] the backend did not answer: %@", String(describing: type(of: error)))
+                    controller.fail("The episode could not be loaded.")
+                }
             }
         }
     }
@@ -181,9 +240,65 @@ public class CloudflareBypassPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentInte
         return top
     }
 
+    /// An alert on the view on top, once any transition there has finished (UIKit drops it otherwise).
     private func showMessage(_ message: String) {
         let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default))
-        topViewController()?.present(alert, animated: true)
+        guard let top = topViewController() else { return }
+        if let transition = top.transitionCoordinator ?? top.presentedViewController?.transitionCoordinator {
+            transition.animate(alongsideTransition: nil) { [weak self] _ in self?.topViewController()?.present(alert, animated: true) }
+        } else {
+            top.present(alert, animated: true)
+        }
+    }
+}
+
+/// The servers of one streamed episode from `/api/watch`, tried in order (PlayerActivity.resolveServerWithFallback).
+/// A server without a URL is resolved by `/api/watch/server`; a server counts when AVFoundation finds its stream
+/// playable. Main thread only.
+final class StreamServers {
+    private var servers: [[String: Any]]
+    private let subtitles: [[String: Any]]
+    private let episode: EpisodeRequest
+    private var tried = 0
+
+    init(watch: [String: Any], episode: EpisodeRequest) {
+        servers = watch["sources"] as? [[String: Any]] ?? []
+        subtitles = watch["subtitles"] as? [[String: Any]] ?? []
+        self.episode = episode
+    }
+
+    /// The next server's stream on the backend's proxy; nil when none is left.
+    @MainActor func next() async -> URL? {
+        while !servers.isEmpty {
+            let server = servers.removeFirst()
+            tried += 1
+            guard let url = await resolve(server) else {
+                NSLog("[player] server %ld did not resolve", tried)
+                continue
+            }
+            if (try? await AVURLAsset(url: url).load(.isPlayable)) == true { return url }
+            NSLog("[player] server %ld is not playable", tried)
+        }
+        return nil
+    }
+
+    @MainActor private func resolve(_ server: [String: Any]) async -> URL? {
+        var stream = server["url"] as? String ?? ""
+        var headers = server["headers"] as? [String: Any] ?? [:]
+        var subs = subtitles
+        var isM3U8 = server["isM3U8"] as? Bool ?? false
+        if stream.isEmpty || server["isUnresolved"] as? Bool == true {
+            var body: [String: Any] = ["type": episode.type, "server": server, "subdub": episode.subdub]
+            if let provider = episode.providerOption { body["provider"] = provider }
+            guard let resolved = try? await BackendClient.post(path: "/api/watch/server", json: body),
+                  resolved["error"] as? Bool != true, let url = resolved["url"] as? String, !url.isEmpty else { return nil }
+            stream = url
+            headers = resolved["headers"] as? [String: Any] ?? headers
+            isM3U8 = resolved["isM3U8"] as? Bool ?? isM3U8
+            if let resolvedSubs = resolved["subtitles"] as? [[String: Any]], !resolvedSubs.isEmpty { subs = resolvedSubs }
+        }
+        return PlaybackItem.proxyURL(stream: stream, isM3U8: isM3U8, headers: headers,
+                                     subtitles: subs, languages: episode.languages)
     }
 }

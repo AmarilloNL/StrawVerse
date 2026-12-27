@@ -2,6 +2,7 @@
 // routes. Upstream is a stub of global.axios; nothing leaves the machine.
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const http = require("node:http");
 const { once } = require("node:events");
 const express = require("express");
 const router = require("./media");
@@ -23,18 +24,25 @@ const platform = Object.getOwnPropertyDescriptor(process, "platform");
 const seg = (u) => `http://127.0.0.1:9545/api/stream/segment.ts?url=${encodeURIComponent(u)}`;
 const iv = (n) => `IV=0x${n.toString(16).padStart(32, "0")}`;
 
+// One request to the router, with process.platform "ios" for its duration when `ios` is set.
 async function get(t, ios, pathAndQuery) {
-  if (ios) {
-    Object.defineProperty(process, "platform", { ...platform, value: "ios" });
-    t.after(() => Object.defineProperty(process, "platform", platform));
-  }
   const app = express();
   app.use(router);
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => server.close());
-  const res = await fetch(`http://127.0.0.1:${server.address().port}${pathAndQuery}`);
-  return { status: res.status, text: await res.text() };
+  if (ios) Object.defineProperty(process, "platform", { ...platform, value: "ios" });
+  try {
+    // node:http, not fetch: fetch needs WebAssembly, which --jitless (as in the app) leaves out
+    const res = await new Promise((resolve, reject) =>
+      http.get(`http://127.0.0.1:${server.address().port}${pathAndQuery}`, resolve).on("error", reject),
+    );
+    let text = "";
+    for await (const chunk of res) text += chunk;
+    return { status: res.statusCode, text };
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+  }
 }
 const m3u8 = (u, extra = "") => `/api/stream/m3u8?url=${encodeURIComponent(u)}${extra}`;
 

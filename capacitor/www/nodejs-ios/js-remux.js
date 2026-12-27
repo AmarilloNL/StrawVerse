@@ -55,63 +55,8 @@ async function probeDuration(inputPath) {
   }
 }
 
-const vttTime = (ms) =>
-  [Math.floor(ms / 3600000), Math.floor(ms / 60000) % 60, Math.floor(ms / 1000) % 60]
-    .map((n) => String(n).padStart(2, "0"))
-    .join(":") + "." + String(ms % 1000).padStart(3, "0");
-
-function assTime(value) {
-  const m = /^\s*(\d+):(\d{2}):(\d{2})[.:](\d{1,3})\s*$/.exec(value || "");
-  return m ? ((+m[1] * 60 + +m[2]) * 60 + +m[3]) * 1000 + +(m[4] + "00").slice(0, 3) : null;
-}
-
-// ASS dialogue lines to WebVTT cues; styling and positioning are dropped.
-function assToVtt(text) {
-  let fields = null;
-  let inEvents = false;
-  const cues = [];
-  for (const line of text.split("\n")) {
-    if (/^\[.*\]\s*$/.test(line)) {
-      inEvents = /^\[events\]/i.test(line);
-      continue;
-    }
-    const m = inEvents && /^(format|dialogue):\s*(.*)$/i.exec(line);
-    if (!m) continue;
-    if (m[1].toLowerCase() === "format") {
-      fields = m[2].split(",").map((f) => f.trim().toLowerCase());
-      continue;
-    }
-    if (!fields) continue;
-    const parts = m[2].split(",");
-    const raw = parts.slice(fields.length - 1).join(","); // Text is the last field and may hold commas
-    if (/\\p[1-9]/.test(raw)) continue; // vector drawing, not dialogue
-    const cue = raw
-      .replace(/\{[^}]*\}/g, "")
-      .replace(/\\h/g, " ")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .split(/\\[Nn]/)
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .join("\n");
-    const start = assTime(parts[fields.indexOf("start")]);
-    const end = assTime(parts[fields.indexOf("end")]);
-    if (cue && start !== null && end > start) cues.push({ start, end, cue });
-  }
-  if (!fields) return null;
-  cues.sort((a, b) => a.start - b.start);
-  return "WEBVTT\n\n" + cues.map((c) => `${vttTime(c.start)} --> ${vttTime(c.end)}\n${c.cue}`).join("\n\n") + "\n";
-}
-
-// WebVTT, SRT or ASS text to WebVTT (the only subtitle codec Mediabunny writes); null if none of them.
-function toWebVtt(text) {
-  const s = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
-  if (/^WEBVTT/.test(s)) return s;
-  if (/^\[events\]/im.test(s)) return assToVtt(s);
-  if (/\d+:\d{2}:\d{2}[,.]\d{3}\s*-->/.test(s)) return "WEBVTT\n\n" + s.replace(/(\d+:\d{2}:\d{2})[,.](\d{3})/g, "$1.$2").trim() + "\n";
-  return null;
-}
+// The WebVTT conversion is shared with the iOS m3u8 proxy's side-loaded subtitles.
+const { toWebVtt } = require("../../../backend/utils/ios/hlsSubtitles.js");
 
 // Around a splice Mediabunny reports a duration of the whole gap or of 0, so such durations reuse the previous one.
 function durationFixer() {
