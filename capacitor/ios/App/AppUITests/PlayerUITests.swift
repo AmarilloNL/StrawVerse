@@ -149,6 +149,11 @@ final class PlayerUITests: XCTestCase {
         let found = play.waitForExistence(timeout: 60)
         if !found { attachScreenshot(of: app, named: "player-no-play-button") }
         XCTAssertTrue(found, "no Play button for the downloaded episode")
+        // On a retry the episode has history, and the title's card is Continue Watching, which plays it by itself
+        if app.staticTexts["player-time"].waitForExistence(timeout: 3) {
+            print("the episode started without Play")
+            return
+        }
         play.tap()
     }
 
