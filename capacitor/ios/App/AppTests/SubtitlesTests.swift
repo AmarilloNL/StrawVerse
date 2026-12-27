@@ -32,11 +32,12 @@ final class SubtitlesTests: XCTestCase {
         XCTAssertEqual(cues[0].runs, [SubtitleCue.Run(text: "Hello ", italic: false),
                                       SubtitleCue.Run(text: "there", italic: true),
                                       SubtitleCue.Run(text: "\nsecond & last line", italic: false)])
-        XCTAssertEqual(cues[1].start, 3600.25, accuracy: 0.0001)
-        XCTAssertEqual(cues[1].end, 3603, accuracy: 0.0001)
-        XCTAssertEqual(cues[1].text, "An hour in <3")
-        XCTAssertEqual(cues[2].start, 6, accuracy: 0.0001)
-        XCTAssertEqual(cues[2].text, "SRT-style comma")
+        // In start order, so the 6 s cue comes before the one an hour in
+        XCTAssertEqual(cues[1].start, 6, accuracy: 0.0001)
+        XCTAssertEqual(cues[1].text, "SRT-style comma")
+        XCTAssertEqual(cues[2].start, 3600.25, accuracy: 0.0001)
+        XCTAssertEqual(cues[2].end, 3603, accuracy: 0.0001)
+        XCTAssertEqual(cues[2].text, "An hour in <3")
     }
 
     func testTimestamps() {
