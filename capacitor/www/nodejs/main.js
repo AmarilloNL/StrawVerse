@@ -179,6 +179,29 @@ function normalizeHostname(value) {
   return value.startsWith("www.") ? value.slice(4) : value;
 }
 
+// iOS: a domain still challenged within a minute of its passed check fails with this error instead of opening
+// another sheet (nodejs-ios/cf-route.js); the first one per check shows as a toast in the GUI (App.jsx)
+const cfRoute = isIOS ? require("../nodejs-ios/cf-route") : null;
+const cfGuard = isIOS ? cfRoute.createVerificationGuard() : null;
+function cfStillBlocked(url) {
+  let domain;
+  try {
+    domain = normalizeHostname(new URL(url).hostname).toLowerCase();
+  } catch (_) {
+    return null;
+  }
+  const error = cfGuard.stillBlocked(domain);
+  if (!error) return null;
+  console.log("[ios] Cloudflare: still blocked after the check");
+  if (error.notify)
+    broadcast("mal-sync-notification", {
+      title: "Verification",
+      body: error.message,
+      icon: "error",
+    });
+  return error;
+}
+
 const originalResolve = Module._resolveFilename;
 Module._resolveFilename = function (request, ...rest) {
   if (request === "cheerio" || request === "axios" || request === "got") {
@@ -406,8 +429,7 @@ async function boot() {
         });
       });
 
-    // iOS has no native-request handler in the page: requests go out from Node directly.
-    if (isIOS) global.sendNativeRequest = undefined;
+    // iOS: only Cloudflare hosts take this path (nativeAxiosAdapter, nodejs-ios/cf-route.js)
 
     if (channel) {
       channel.addListener("native-response", (data) => {
@@ -433,6 +455,20 @@ async function boot() {
           !config.url.startsWith("https://"))
       ) {
         return defaultAdapter(config);
+      }
+      // iOS: through the app with the verification sheet's cookies, or from Node; the app gets the whole URL
+      if (isIOS) {
+        const url = axios.getUri(config);
+        const route = cfRoute.iosRoute(
+          { ...config, url },
+          {
+            bridgeAttached: sseClients.size > 0,
+            background: !!global.__isBackgroundDownload?.(),
+          },
+        );
+        if (route !== "native") return defaultAdapter(config);
+        config.url = url;
+        config.params = undefined;
       }
       if (
         (config.strawverseDirectHttp === true ||
@@ -483,6 +519,7 @@ async function boot() {
             config: config,
             request: {},
           };
+          if (isIOS) axiosResponse.strawverseNative = true;
 
           if (res.status >= 200 && res.status < 300) {
             return axiosResponse;
@@ -495,9 +532,13 @@ async function boot() {
             throw error;
           }
         } catch (err) {
-          console.warn(
-            `[nativeAxiosAdapter] Native request failed for ${config.url} (${err.message}). Falling back to Node default HTTP adapter...`,
-          );
+          // iOS: the site's answer stands; only a request the app could not make goes out from Node
+          if (isIOS && err.response) throw err;
+          if (isIOS) console.warn("[ios] Native request failed, sending it from Node");
+          else
+            console.warn(
+              `[nativeAxiosAdapter] Native request failed for ${config.url} (${err.message}). Falling back to Node default HTTP adapter...`,
+            );
           try {
             return await defaultAdapter(config);
           } catch (fallbackErr) {
@@ -613,6 +654,12 @@ async function boot() {
           (config?.headers?.get && config.headers.get("referer")) ||
           "";
 
+        // iOS: still challenged after its check: an error, not another sheet that would pass and close again
+        if (isIOS && config?._retry && isCloudflareChallenge(response)) {
+          const blocked = cfStillBlocked(config.url);
+          if (blocked) return Promise.reject(blocked);
+        }
+
         if (
           response &&
           (response.status === 403 || response.status === 503) &&
@@ -699,6 +746,10 @@ async function boot() {
   global.cloudflarebypass = async (targetUrl, silent, referer, userAgent) => {
     if (!targetUrl) return;
     const domain = normalizeHostname(new URL(targetUrl).hostname).toLowerCase();
+    if (isIOS) {
+      const blocked = cfStillBlocked(targetUrl);
+      if (blocked) throw blocked;
+    }
     if (activeBypasses.has(domain)) return activeBypasses.get(domain);
 
     const bypassPromise = (async () => {
@@ -1309,6 +1360,28 @@ async function boot() {
     });
   }
 
+  // CI only (VerificationUITests): the backend's own GET of a URL, answered with its status and whether it went
+  // through the app, or its error. Only Debug builds set STRAWVERSE_SELFTEST_ALLOWED (NodeJSPlugin.swift).
+  if (isIOS && process.env.STRAWVERSE_SELFTEST_ALLOWED === "1") {
+    router.post("/api/cf-bypass/probe", async (req, res) => {
+      try {
+        const response = await global.axios.get(String(req.body.args?.[0]));
+        res.json({
+          ok: true,
+          result: {
+            status: response.status,
+            native: response.strawverseNative === true,
+          },
+        });
+      } catch (e) {
+        res.json({
+          ok: true,
+          result: { status: e.response?.status || 0, error: e.message },
+        });
+      }
+    });
+  }
+
   router.post("/api/cf-bypass/save", async (req, res) => {
     try {
       const [targetUrl, cookieString, userAgent, clientHints] =
@@ -1459,6 +1532,7 @@ async function boot() {
         } catch (e) {}
       }
 
+      if (isIOS && savedClearance) cfGuard.passed(domain);
       res.json({ ok: true, result: { ok: savedClearance } });
     } catch (e) {
       res.status(500).json({ ok: false, error: e.message });
