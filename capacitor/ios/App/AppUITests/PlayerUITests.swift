@@ -103,7 +103,10 @@ final class PlayerUITests: XCTestCase {
         let button = app.webViews.descendants(matching: .any)
             .matching(NSPredicate(format: "label ==[c] %@ OR label == %@", label, title ?? "Play \(label)")).firstMatch
         let found = button.waitForExistence(timeout: 60)
-        if !found { attachScreenshot(of: app, named: "player-no-\(label.lowercased().replacingOccurrences(of: " ", with: "-"))-button") }
+        if !found {
+            attachScreenshot(of: app, named: "player-no-\(label.lowercased().replacingOccurrences(of: " ", with: "-"))-button")
+            print(app.debugDescription)
+        }
         XCTAssertTrue(found, "no \(label) button on the title's page")
         button.tap()
     }

@@ -370,11 +370,11 @@ jobs:
           grep -E "Test Case|Executed|error:|\*\* TEST" "$GITHUB_WORKSPACE/logs/xcodebuild-uitest.log" || tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-uitest.log"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/AppUITests.xcresult" --output-path "$RUNNER_TEMP/attachments" \
             && python3 -c '
-          import json, shutil, sys
+          import json, re, shutil, sys
           src, dst = sys.argv[1], sys.argv[2]
           for test in json.load(open(src + "/manifest.json")):
               for a in test["attachments"]:
-                  shutil.copy(src + "/" + a["exportedFileName"], dst + "/xcuitest-" + a["suggestedHumanReadableName"])
+                  shutil.copy(src + "/" + a["exportedFileName"], dst + "/xcuitest-" + re.sub(r"[\":<>|*?\r\n]", "_", a["suggestedHumanReadableName"]))
           ' "$RUNNER_TEMP/attachments" "$GITHUB_WORKSPACE/screenshots" || true
           ls "$GITHUB_WORKSPACE/screenshots"
           exit $status
@@ -494,12 +494,12 @@ jobs:
           grep -E "Test Case|Executed|error:|\*\* TEST|position|legible" "$GITHUB_WORKSPACE/logs/xcodebuild-playertest.log" || tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-playertest.log"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/PlayerUITests.xcresult" --output-path "$RUNNER_TEMP/player-attachments" \
             && python3 -c '
-          import json, shutil, sys
+          import json, re, shutil, sys
           src, dst = sys.argv[1], sys.argv[2]
           for test in json.load(open(src + "/manifest.json")):
               for a in test["attachments"]:
                   if a["suggestedHumanReadableName"].startswith("player-"):
-                      shutil.copy(src + "/" + a["exportedFileName"], dst + "/xcuitest-" + a["suggestedHumanReadableName"])
+                      shutil.copy(src + "/" + a["exportedFileName"], dst + "/xcuitest-" + re.sub(r"[\":<>|*?\r\n]", "_", a["suggestedHumanReadableName"]))
           ' "$RUNNER_TEMP/player-attachments" "$GITHUB_WORKSPACE/screenshots" || true
           # One history save per close: AVKit pauses the player just before it closes, and that pause
           # and the close must not both save. The Debug build logs "[player] saved: <reason>".
