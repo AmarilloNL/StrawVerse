@@ -55,11 +55,29 @@ final class CloudflareBypassPluginTests: XCTestCase {
         XCTAssertEqual(outcome(plugin.installApk, ["path": "/x.apk"]), "rejected: unsupported")
     }
 
-    func testBypassNeedsAWebPageAndNativeRequestsReject() {
+    func testBypassAndNativeRequestsNeedAWebPage() {
         XCTAssertEqual(outcome(plugin.bypass, [:]), "rejected: URL is required")
         XCTAssertEqual(outcome(plugin.bypass, ["url": "file:///etc/hosts"]), "rejected: Only http and https pages can be checked")
-        XCTAssertEqual(outcome(plugin.nativeRequest, ["requestId": "1", "url": "https://example.com"]), "rejected: unsupported")
-        XCTAssertEqual(outcome(plugin.cancelNativeRequests, ["requestIds": ["1"]]), "rejected: unsupported")
+        XCTAssertEqual(outcome(plugin.nativeRequest, ["requestId": "1", "url": "file:///etc/hosts"]),
+                       "rejected: Invalid URL for native request")
+        XCTAssertEqual(outcome(plugin.nativeRequest, ["requestId": "1"]), "rejected: Invalid URL for native request")
+        XCTAssertEqual(outcome(plugin.cancelNativeRequests, ["requestIds": ["1"]]), "resolved")
+    }
+
+    // Android loads an AnimePahe API URL's site root instead (CloudflareBypassPlugin.java)
+    func testAnimePaheAPIChecksOnTheSiteRoot() {
+        func challenge(_ text: String) -> String { VerificationViewController.challengeURL(URL(string: text)!).absoluteString }
+        XCTAssertEqual(challenge("https://animepahe.ru/api?m=search&q=x"), "https://animepahe.ru/")
+        XCTAssertEqual(challenge("https://www.animepahe.si:8443/api/x"), "https://www.animepahe.si:8443/")
+        XCTAssertEqual(challenge("https://animepahe.ru/anime/abc"), "https://animepahe.ru/anime/abc")
+        XCTAssertEqual(challenge("https://kwik.cx/api/x"), "https://kwik.cx/api/x")
+    }
+
+    // A sheet UIKit does not show (here: a presenter outside any window) fails, so the queue moves on
+    func testASheetThatCannotBeShownFails() {
+        let failed = expectation(description: "the presentation failed")
+        CloudflareBypassPlugin.present(UIViewController(), on: UIViewController()) { failed.fulfill() }
+        wait(for: [failed], timeout: 5)
     }
 
     func testOpenSystemBrowserRefusesOtherSchemes() {
@@ -263,6 +281,79 @@ final class CloudflareBypassPluginTests: XCTestCase {
         XCTAssertTrue(queue.add("a3", for: "a.com"))
     }
 
+    // The sheet's cookies for the request's host (and its referer's, as on Android), the request's own Cookie
+    // header over them, and the sheet's user agent
+    func testNativeRequestSendsTheSheetCookiesAndUserAgent() async throws {
+        let cookies = CookieJar([cookie("cf_clearance", "site.test", "sheet"), cookie("__cf_bm", ".site.test", "bm"),
+                                 cookie("other", "other.test", "no"), cookie("ref", "ref.test", "r"),
+                                 cookie("secure", "site.test", "s", secure: true)])
+        let requests = NativeRequests(cookies: cookies.store, userAgent: { "Sheet UA" }, protocolClasses: [StubProtocol.self])
+        StubProtocol.answer { _ in (200, [:], Data("ok".utf8)) }
+
+        _ = try await requests.send(id: "1", ["url": "http://site.test/a?b=1", "method": "GET",
+                                              "headers": ["Cookie": "cf_clearance=node; mine=1", "Accept-Encoding": "identity",
+                                                          "Referer": "http://ref.test/", "_strip": ["referer"]]])
+        var seen = try XCTUnwrap(StubProtocol.requests.last)
+        XCTAssertEqual(seen.url?.absoluteString, "http://site.test/a?b=1")
+        XCTAssertEqual(seen.value(forHTTPHeaderField: "Cookie"), "ref=r; cf_clearance=node; __cf_bm=bm; mine=1")
+        XCTAssertEqual(seen.value(forHTTPHeaderField: "User-Agent"), "Sheet UA")
+        XCTAssertEqual(seen.value(forHTTPHeaderField: "Referer"), "http://ref.test/")
+        XCTAssertEqual(seen.value(forHTTPHeaderField: "Accept"), "*/*")
+        XCTAssertEqual(seen.value(forHTTPHeaderField: "Accept-Language"), "en-US,en;q=0.9")
+        XCTAssertNotEqual(seen.value(forHTTPHeaderField: "Accept-Encoding"), "identity")
+        XCTAssertNil(seen.value(forHTTPHeaderField: "_strip"))
+
+        // The backend's user agent (the one the sheet passed with) wins; https gets the Secure cookie; a body goes out
+        _ = try await requests.send(id: "2", ["url": "https://site.test/post", "method": "post", "body": "x=1",
+                                              "headers": ["user-agent": "Saved UA"]])
+        seen = try XCTUnwrap(StubProtocol.requests.last)
+        XCTAssertEqual(seen.httpMethod, "POST")
+        XCTAssertEqual(seen.value(forHTTPHeaderField: "User-Agent"), "Saved UA")
+        XCTAssertEqual(seen.value(forHTTPHeaderField: "Cookie"), "cf_clearance=sheet; __cf_bm=bm; secure=s")
+        XCTAssertEqual(StubProtocol.bodies.last, "x=1")
+    }
+
+    // Android's answer: status, headers and the body as base64; Set-Cookie goes back into the sheet's store
+    func testNativeRequestAnswersWithBase64AndKeepsNewCookies() async throws {
+        let cookies = CookieJar([])
+        let requests = NativeRequests(cookies: cookies.store, userAgent: { "UA" }, protocolClasses: [StubProtocol.self])
+        let bytes = Data([0, 255, 1, 128, 10, 13])
+        StubProtocol.answer { _ in (403, ["Set-Cookie": "fresh=1; Path=/", "Content-Type": "image/png", "cf-ray": "x"], bytes) }
+        let answer = try await requests.send(id: "1", ["url": "https://site.test/img.png"])
+        XCTAssertEqual(answer["status"] as? Int, 403)
+        XCTAssertEqual(answer["isBase64"] as? Bool, true)
+        XCTAssertEqual(answer["data"] as? String, bytes.base64EncodedString())
+        let headers = try XCTUnwrap(answer["headers"] as? [String: String])
+        func header(_ name: String) -> String? { headers.first { $0.key.lowercased() == name }?.value }
+        XCTAssertEqual(header("content-type"), "image/png")
+        XCTAssertEqual(header("cf-ray"), "x")
+        let saved = await cookies.store.all()
+        XCTAssertEqual(saved.map { "\($0.name)=\($0.value)@\($0.domain)" }, ["fresh=1@site.test"])
+    }
+
+    func testNativeRequestIsCancelledByItsRequestId() async throws {
+        let requests = NativeRequests(cookies: CookieJar([]).store, userAgent: { "UA" }, protocolClasses: [StubProtocol.self])
+        StubProtocol.answer { _ in nil } // never answers
+        let started = Date()
+        let pending = Task { try await requests.send(id: "7", ["url": "https://site.test/slow"]) }
+        while StubProtocol.requests.isEmpty && Date().timeIntervalSince(started) < 5 { try await Task.sleep(nanoseconds: 50_000_000) }
+        requests.cancel(["8"]) // another request: no effect
+        requests.cancel(["7"])
+        do {
+            _ = try await pending.value
+            XCTFail("a cancelled request answered")
+        } catch {
+            XCTAssertEqual(NativeRequests.message(error), "Native request cancelled")
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+    }
+
+    private func cookie(_ name: String, _ domain: String, _ value: String, secure: Bool = false) -> HTTPCookie {
+        var properties: [HTTPCookiePropertyKey: Any] = [.name: name, .value: value, .domain: domain, .path: "/"]
+        if secure { properties[.secure] = "TRUE" }
+        return HTTPCookie(properties: properties)!
+    }
+
     private func object(_ text: String) throws -> [String: Any] {
         try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
     }
@@ -276,4 +367,63 @@ final class CloudflareBypassPluginTests: XCTestCase {
         method(call)
         return result
     }
+}
+
+/// The sheet's cookie store, in memory
+private final class CookieJar {
+    private var cookies: [HTTPCookie]
+    private let lock = NSLock()
+    init(_ cookies: [HTTPCookie]) { self.cookies = cookies }
+
+    var store: NativeRequests.Cookies {
+        NativeRequests.Cookies(all: { [self] in lock.locked { cookies } },
+                               save: { [self] cookie in lock.locked { cookies.append(cookie) } })
+    }
+}
+
+/// Answers every request of a NativeRequests session from `answer`, and keeps what was sent; nil never answers.
+private final class StubProtocol: URLProtocol {
+    typealias Answer = (URLRequest) -> (status: Int, headers: [String: String], body: Data)?
+    private static let lock = NSLock()
+    private static var handler: Answer = { _ in nil }
+    private static var sent: [URLRequest] = []
+    private static var sentBodies: [String] = []
+
+    static var requests: [URLRequest] { lock.locked { sent } }
+    static var bodies: [String] { lock.locked { sentBodies } }
+
+    /// Also forgets the requests of the test before
+    static func answer(_ handler: @escaping Answer) {
+        lock.locked { self.handler = handler; sent = []; sentBodies = [] }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        var body = Data()
+        if let stream = request.httpBodyStream {
+            stream.open()
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while stream.hasBytesAvailable {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                if count <= 0 { break }
+                body.append(buffer, count: count)
+            }
+            stream.close()
+        }
+        let handler = Self.lock.locked { () -> Answer in
+            Self.sent.append(request)
+            if !body.isEmpty { Self.sentBodies.append(String(decoding: body, as: UTF8.self)) }
+            return Self.handler
+        }
+        guard let answer = handler(request), let url = request.url,
+              let response = HTTPURLResponse(url: url, statusCode: answer.status, httpVersion: "HTTP/1.1",
+                                             headerFields: answer.headers) else { return }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: answer.body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }

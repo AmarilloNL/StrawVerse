@@ -4,9 +4,10 @@ import XCTest
 // which the workflow serves on port 18547; never a real Cloudflare page. The test asks the backend for a
 // check the way the GUI's ensureCfBypass does (POST /api/cf-bypass), so the request takes the real path:
 // backend → GUI (cf-bypass-request) → CloudflareBypass.bypass → the sheet. The workflow reads the saved
-// cookies back afterwards.
+// cookies back afterwards. The testWhen… ones run after it (XCTest goes in name order), each on a fresh app.
 final class VerificationUITests: XCTestCase {
     private let backend = "http://127.0.0.1:9545"
+    private let page = "http://127.0.0.1:18547"
 
     func testVerificationSheet() throws {
         let app = XCUIApplication()
@@ -41,6 +42,69 @@ final class VerificationUITests: XCTestCase {
         XCTAssertFalse(app.navigationBars["Verification"].exists, "a sheet is open after Close")
         // The cookie save is a request to the backend; give it time before the app is stopped
         sleep(3)
+    }
+
+    // The backend's own request (the Debug-only probe route, main.js) to the page's protected endpoint: the challenge
+    // opens the sheet, the page passes itself there (nothing in the sheet is touched), and the retried request goes
+    // through the app with the sheet's cookies and gets the content.
+    func testWhenTheCheckPassesTheRequestGoesThroughTheApp() throws {
+        let app = launchAndResetThePage()
+        let request = Probe(backend, page + "/protected")
+        let sheet = app.navigationBars["Verification"]
+        let shown = sheet.waitForExistence(timeout: 60)
+        attachScreenshot(of: app, named: "verification-challenge")
+        XCTAssertTrue(shown, "the challenge did not open the sheet")
+        XCTAssertTrue(waitUntilGone(sheet, timeout: 60), "the sheet did not close after the page passed itself")
+        let answer = request.result(timeout: 60)
+        print("protected after the check: status \(answer?["status"] ?? "none"), through the app \(answer?["native"] ?? "none")")
+        XCTAssertEqual(answer?["status"] as? Int, 200, "the retried request did not get the content: \(answer?["error"] ?? "")")
+        XCTAssertEqual(answer?["native"] as? Bool, true, "the retried request did not go through the app")
+    }
+
+    // An endpoint that stays challenged after its check opens the sheet once, then fails with a clear error the GUI
+    // shows; the next request within the minute opens no sheet.
+    func testWhenTheSiteStaysBlockedTheErrorShowsAndNoSecondSheet() throws {
+        let app = launchAndResetThePage()
+        let message = "127.0.0.1 is still blocked after verification. Try again in a minute."
+        let first = Probe(backend, page + "/always-403")
+        let sheet = app.navigationBars["Verification"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 60), "the challenge did not open the sheet")
+        XCTAssertTrue(waitUntilGone(sheet, timeout: 60), "the sheet did not close after the page passed itself")
+        let toast = app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS 'still blocked after verification'")).firstMatch
+        let shown = toast.waitForExistence(timeout: 15)
+        attachScreenshot(of: app, named: "verification-still-blocked")
+        XCTAssertTrue(shown, "the GUI did not show the error")
+        let answer = first.result(timeout: 60)
+        print("always-403 after the check: \(answer?["error"] ?? "no error")")
+        XCTAssertEqual(answer?["error"] as? String, message)
+
+        let second = Probe(backend, page + "/always-403")
+        XCTAssertFalse(sheet.waitForExistence(timeout: 15), "the sheet opened again within the minute")
+        let again = second.result(timeout: 30)
+        print("always-403 again: \(again?["error"] ?? "no error")")
+        XCTAssertEqual(again?["error"] as? String, message)
+    }
+
+    /// A fresh app (its backend forgets earlier checks) and a page that forgets the cf_clearance it set before.
+    private func launchAndResetThePage() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launch()
+        let discover = app.webViews.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == 'Discover'")).firstMatch
+        XCTAssertTrue(discover.waitForExistence(timeout: 300), "the StrawVerse UI did not appear")
+        // The GUI connects to the backend's events a second after it loads (nativeBridge.js)
+        sleep(5)
+        var reset = URLRequest(url: URL(string: page + "/reset")!, timeoutInterval: 10)
+        reset.httpMethod = "POST"
+        let done = DispatchSemaphore(value: 0)
+        var status = 0
+        URLSession.shared.dataTask(with: reset) { _, response, _ in
+            status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            done.signal()
+        }.resume()
+        _ = done.wait(timeout: .now() + 15)
+        XCTAssertEqual(status, 204, "the check page did not reset")
+        return app
     }
 
     /// Asks the backend for a check until the sheet shows (the GUI may still be connecting).
@@ -88,6 +152,30 @@ private final class Check {
         URLSession.shared.dataTask(with: request) { [self] data, _, _ in
             answer = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any])?["result"] as? [String: Any]
             isDone = true
+            done.signal()
+        }.resume()
+    }
+
+    func result(timeout: TimeInterval) -> [String: Any]? {
+        guard done.wait(timeout: .now() + timeout) == .success else { return nil }
+        done.signal()
+        return answer
+    }
+}
+
+/// One POST /api/cf-bypass/probe: the backend's own GET of `url` (main.js, Debug builds only), answered with its
+/// `result`: the status and whether it went through the app, or the error.
+private final class Probe {
+    private let done = DispatchSemaphore(value: 0)
+    private var answer: [String: Any]?
+
+    init(_ backend: String, _ url: String) {
+        var request = URLRequest(url: URL(string: backend + "/api/cf-bypass/probe")!, timeoutInterval: 180)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["args": [url]])
+        URLSession.shared.dataTask(with: request) { [self] data, _, _ in
+            answer = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any])?["result"] as? [String: Any]
             done.signal()
         }.resume()
     }
