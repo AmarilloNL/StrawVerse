@@ -102,6 +102,61 @@ html.ios .app-layout {
     max-height: none !important;
     padding: 12px 16px !important;
   }
+
+  /* Room under every page for the floating tab bar (mobile.css): later page rules there cut it to 12-16px */
+  html.ios .catalog-wrapper,
+  html.ios .settings-wrapper,
+  html.ios .downloads-tracker-container,
+  html.ios .market-wrapper,
+  html.ios .logs-wrapper,
+  html.ios .subgen-wrapper,
+  html.ios .info-wrapper {
+    padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+
+  /* The sticky Settings header meets the status bar and hides the page scrolled under it (WebKit leaves it unblurred);
+     the shadow fills its rounded top corners */
+  html.ios .settings-top-section {
+    top: 0;
+    margin-top: 0;
+    background: linear-gradient(var(--lq-tint), var(--lq-tint)), var(--bg-primary);
+    box-shadow: inset 0 1px 0 var(--lq-rim-hi), var(--lq-shadow), 0 -20px 0 var(--bg-primary);
+  }
+
+  /* Back button, title and save status wrap onto two rows instead of squeezing into one */
+  html.ios .settings-header {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 60px;
+    padding: 8px 0;
+    gap: 4px 10px;
+  }
+
+  html.ios .settings-header > .u-style-66 {
+    white-space: nowrap;
+  }
+}
+
+/* Library card buttons: 44pt taps (Apple's minimum) around the same small circles; the transparent border is the extra room */
+html.ios .card-top-actions {
+  top: 0;
+  right: 0;
+  gap: 0;
+}
+
+html.ios .card-top-actions .card-remove-btn,
+html.ios .card-top-actions .card-tag-btn {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  border: calc((44px - var(--card-btn-size, 24px)) / 2) solid transparent;
+  background-clip: padding-box;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+}
+
+html.ios .card-top-actions .card-tag-btn.is-tagged {
+  box-shadow: inset 0 0 0 1px rgba(167, 139, 250, 0.6);
 }
 
 .app-layout {
