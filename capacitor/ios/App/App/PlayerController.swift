@@ -24,11 +24,21 @@ enum BackendClient {
         return try await send(URLRequest(url: components.url!, timeoutInterval: 15))
     }
 
+    static func text(_ url: URL) async throws -> String {
+        let body = try await data(URLRequest(url: url, timeoutInterval: 15))
+        return String(decoding: body, as: UTF8.self)
+    }
+
     private static func send(_ request: URLRequest) async throws -> [String: Any] {
+        let body = try await data(request)
+        return try JSONSerialization.jsonObject(with: body) as? [String: Any] ?? [:]
+    }
+
+    private static func data(_ request: URLRequest) async throws -> Data {
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else { throw HTTPError(status: status) }
-        return try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+        return data
     }
 }
 
@@ -60,7 +70,7 @@ struct PlaybackItem {
               let path = sources.compactMap({ $0["url"] as? String }).first(where: { $0.hasPrefix("/video?") }),
               let url = URL(string: path, relativeTo: BackendClient.base)?.absoluteURL else { return nil }
         return PlaybackItem(url: url, resumeSec: resumePoint(progress, episodeNumber: episodeNumber),
-                            skipTimes: skipRanges(watch), subtitlesNote: nil)
+                            skipTimes: skipRanges(watch), subtitlesNote: nil, sidecars: SidecarSubtitle.tracks(watch))
     }
 
     /// A streamed episode: `url` is a server's stream on the backend's proxy (`proxyURL`).
@@ -212,7 +222,9 @@ final class PlayerViewController: AVPlayerViewController {
 
 /// Plays one item full screen with Picture in Picture, and saves watch history every 15 s,
 /// on pause and once on close. Skip Intro, Skip Outro and Next Episode are buttons over the video
-/// (AVPlayerViewController's contextualActions are tvOS only). Main thread only.
+/// (AVPlayerViewController's contextualActions are tvOS only). A downloaded episode's own subtitle files
+/// are drawn over the video here, as AVPlayer can't add a text track to an MP4; so they don't show in
+/// Picture in Picture or AirPlay. Main thread only.
 final class PlayerController: NSObject, AVPlayerViewControllerDelegate {
     let player: AVPlayer
     private(set) var item: PlaybackItem
@@ -241,12 +253,45 @@ final class PlayerController: NSObject, AVPlayerViewControllerDelegate {
         stack.translatesAutoresizingMaskIntoConstraints = false
         return stack
     }()
+    /// The subtitle language picked in this app session: "" is Off, nil is none picked yet.
+    private static var pickedSubtitle: String?
+    private var cues: [SubtitleCue] = []
+    private var shownCues: [SubtitleCue] = []
+    private var subtitleLoad = 0
+    private var subtitleObserver: Any?
+    private var subtitleBottom: NSLayoutConstraint?
+    private let subtitleLabel: UILabel = {
+        let label = UILabel()
+        label.numberOfLines = 0
+        label.textAlignment = .center
+        label.isUserInteractionEnabled = false // the playback controls keep their touches
+        label.isHidden = true
+        label.accessibilityIdentifier = "player-subtitle"
+        label.translatesAutoresizingMaskIntoConstraints = false
+        return label
+    }()
+    private let subtitleButton: UIButton = {
+        var look = UIButton.Configuration.filled()
+        look.image = UIImage(systemName: "captions.bubble")
+        look.cornerStyle = .capsule
+        look.baseBackgroundColor = UIColor.black.withAlphaComponent(0.65)
+        look.baseForegroundColor = .white
+        let button = UIButton(configuration: look)
+        button.showsMenuAsPrimaryAction = true
+        button.accessibilityLabel = "Subtitles"
+        button.accessibilityIdentifier = "player-subtitles-menu"
+        button.isHidden = true
+        button.translatesAutoresizingMaskIntoConstraints = false
+        return button
+    }()
     #if DEBUG
     private lazy var positionLabel = UILabel(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
     private lazy var startLabel = UILabel(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
     private lazy var subtitlesLabel = UILabel(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
     #endif
 
+    /// Settings' preferred subtitle languages, for the first pick among a download's subtitle files
+    var subtitleLanguages: [String] = []
     var autoSkipIntro = false
     var autoPlayNext = false
     /// Plays the next episode; nil hides Next Episode.
@@ -316,7 +361,26 @@ final class PlayerController: NSObject, AVPlayerViewControllerDelegate {
             actionsView.trailingAnchor.constraint(equalTo: controller.view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
             actionsView.bottomAnchor.constraint(equalTo: controller.view.safeAreaLayoutGuide.bottomAnchor, constant: -90),
         ])
+        // Bottom-centred, clear of the subtitle picker at the bottom left; showActions lifts it over Skip/Next
+        if let overlay = controller.contentOverlayView {
+            overlay.addSubview(subtitleLabel)
+            let guide = overlay.safeAreaLayoutGuide
+            let bottom = subtitleLabel.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -24)
+            subtitleBottom = bottom
+            NSLayoutConstraint.activate([
+                bottom,
+                subtitleLabel.centerXAnchor.constraint(equalTo: guide.centerXAnchor),
+                subtitleLabel.leadingAnchor.constraint(greaterThanOrEqualTo: guide.leadingAnchor, constant: 80),
+                subtitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: guide.trailingAnchor, constant: -80),
+            ])
+        }
+        controller.view.addSubview(subtitleButton)
+        NSLayoutConstraint.activate([
+            subtitleButton.leadingAnchor.constraint(equalTo: controller.view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
+            subtitleButton.bottomAnchor.constraint(equalTo: controller.view.safeAreaLayoutGuide.bottomAnchor, constant: -90),
+        ])
         viewController = controller
+        setUpSidecars()
 
         observeItem()
         observations.append(player.observe(\.timeControlStatus, options: [.new]) { [weak self] observed, _ in
@@ -324,6 +388,9 @@ final class PlayerController: NSObject, AVPlayerViewControllerDelegate {
         })
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1, preferredTimescale: 600),
                                                       queue: .main) { [weak self] time in self?.tick(time.seconds) }
+        // Finer than the 1 s tick, so cues land on time; it also fires when playback jumps (seeks)
+        subtitleObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600),
+                                                          queue: .main) { [weak self] time in self?.renderSubtitles(time.seconds) }
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil,
                                                              queue: .main) { [weak self] note in
             guard let self, (note.object as? AVPlayerItem) === self.player.currentItem, self.autoPlayNext else { return }
@@ -355,6 +422,7 @@ final class PlayerController: NSObject, AVPlayerViewControllerDelegate {
         player.replaceCurrentItem(with: AVPlayerItem(url: newItem.url))
         observeItem()
         showActions([])
+        setUpSidecars()
         #if DEBUG
         startLabel.text = String(format: "%.1f", newItem.resumeSec)
         subtitlesLabel.text = ""
@@ -383,6 +451,9 @@ final class PlayerController: NSObject, AVPlayerViewControllerDelegate {
         itemObservation = nil
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
+        if let subtitleObserver { player.removeTimeObserver(subtitleObserver) }
+        subtitleObserver = nil
+        subtitleLoad += 1
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
         player.pause()
@@ -486,6 +557,89 @@ final class PlayerController: NSObject, AVPlayerViewControllerDelegate {
             look.baseForegroundColor = .white
             actionsView.addArrangedSubview(UIButton(configuration: look, primaryAction: UIAction { _ in action.1() }))
         }
+        let actionsHeight = actionsView.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).height
+        subtitleBottom?.constant = actions.isEmpty ? -24 : -(90 + actionsHeight + 12)
+    }
+
+    // MARK: A downloaded episode's own subtitle files
+
+    /// Shows the picker when the item has subtitle files, and the one picked this session, else the default.
+    private func setUpSidecars() {
+        let tracks = item.sidecars
+        subtitleButton.isHidden = tracks.isEmpty
+        guard !tracks.isEmpty else { return showSidecar(nil) }
+        NSLog("[player] subtitle files: %ld", tracks.count)
+        if Self.pickedSubtitle == "" { return showSidecar(nil) }
+        showSidecar(tracks.firstIndex { $0.language == Self.pickedSubtitle }
+            ?? SidecarSubtitle.preferred(in: tracks, languages: subtitleLanguages))
+    }
+
+    /// Loads track `index` (nil is Off) and lists the tracks in the picker with the current one checked.
+    private func showSidecar(_ index: Int?) {
+        let tracks = item.sidecars
+        subtitleLoad += 1
+        let load = subtitleLoad
+        cues = []
+        renderSubtitles(nil)
+        let choices = tracks.indices.map { i in
+            UIAction(title: tracks[i].language, state: i == index ? .on : .off) { [weak self] _ in
+                self?.pickSubtitle(tracks[i].language)
+            }
+        } + [UIAction(title: "Off", state: index == nil ? .on : .off) { [weak self] _ in self?.pickSubtitle("") }]
+        subtitleButton.menu = UIMenu(title: "Subtitles", children: choices)
+        guard let index else { return }
+        let url = tracks[index].url
+        Task { @MainActor [weak self] in
+            do {
+                let text = try await BackendClient.text(url)
+                let parsed = WebVTT.parse(text)
+                guard let self, load == self.subtitleLoad, !self.isClosed else { return }
+                self.cues = parsed
+                NSLog("[player] subtitle cues: %ld", parsed.count)
+                self.renderSubtitles(self.player.currentTime().seconds)
+            } catch {
+                NSLog("[player] subtitle file not loaded")
+            }
+        }
+    }
+
+    private func pickSubtitle(_ language: String) {
+        Self.pickedSubtitle = language
+        NSLog("[player] subtitles %@", language.isEmpty ? "off" : "picked")
+        setUpSidecars()
+    }
+
+    /// The cues at `seconds` (none for nil) in the label; hidden when none is.
+    private func renderSubtitles(_ seconds: Double?) {
+        let active = seconds.map { WebVTT.cues(cues, at: $0) } ?? []
+        guard active != shownCues else { return }
+        shownCues = active
+        subtitleLabel.attributedText = active.isEmpty ? nil : Self.subtitleText(active)
+        subtitleLabel.isHidden = active.isEmpty
+    }
+
+    /// White text with a dark outline and shadow, one line per cue line, sized with Dynamic Type.
+    static func subtitleText(_ cues: [SubtitleCue]) -> NSAttributedString {
+        let size = min(UIFontMetrics(forTextStyle: .title2).scaledValue(for: 24), 40)
+        let regular = UIFont.systemFont(ofSize: size, weight: .semibold)
+        let italic = regular.fontDescriptor.withSymbolicTraits(regular.fontDescriptor.symbolicTraits.union(.traitItalic))
+            .map { UIFont(descriptor: $0, size: size) } ?? regular
+        let text = NSMutableAttributedString()
+        for (i, cue) in cues.enumerated() {
+            if i > 0 { text.append(NSAttributedString(string: "\n", attributes: [.font: regular])) }
+            for run in cue.runs {
+                text.append(NSAttributedString(string: run.text, attributes: [.font: run.italic ? italic : regular]))
+            }
+        }
+        let shadow = NSShadow()
+        shadow.shadowColor = UIColor.black.withAlphaComponent(0.9)
+        shadow.shadowBlurRadius = 4
+        shadow.shadowOffset = CGSize(width: 0, height: 1)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        text.addAttributes([.foregroundColor: UIColor.white, .strokeColor: UIColor.black, .strokeWidth: -4.0,
+                            .shadow: shadow, .paragraphStyle: paragraph], range: NSRange(location: 0, length: text.length))
+        return text
     }
 
     private func seek(to seconds: Double) {

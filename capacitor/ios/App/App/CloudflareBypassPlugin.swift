@@ -49,6 +49,7 @@ public class CloudflareBypassPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentInte
                 let controller = PlayerController(item: item, history: episode.history, speed: options.speed)
                 controller.autoSkipIntro = options.autoSkipIntro
                 controller.autoPlayNext = options.autoPlayNext
+                controller.subtitleLanguages = episode.languages
                 wire(controller, episode, servers, options.episodes)
                 controller.onClose = { [weak self, weak controller] in
                     if let self, self.player === controller { self.player = nil }
