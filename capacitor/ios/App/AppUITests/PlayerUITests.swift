@@ -86,8 +86,10 @@ final class PlayerUITests: XCTestCase {
             sleep(1)
         }
         downloads.tap()
-        let card = app.webViews.descendants(matching: .any)
-            .matching(NSPredicate(format: "label CONTAINS[c] 'CI Test'")).firstMatch
+        // The library card, not the Continue Watching one (its poster), which plays the last episode at once
+        let card = app.webViews.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS[c] 'CI Test' AND elementType == %d", XCUIElement.ElementType.other.rawValue
+        )).firstMatch
         let shown = card.waitForExistence(timeout: 60)
         attachScreenshot(of: app, named: "player-home")
         XCTAssertTrue(shown, "the downloaded title is not in the library")
