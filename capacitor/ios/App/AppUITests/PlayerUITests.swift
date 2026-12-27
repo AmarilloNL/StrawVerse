@@ -40,11 +40,7 @@ final class PlayerUITests: XCTestCase {
         tapEpisode(app, label: "SOFT SUB")
         let time = waitForPlayer(app, screenshot: false)
         let skip = app.buttons["Skip Intro"]
-        if !skip.waitForExistence(timeout: 20) {
-            // Shown with the playback controls only, then
-            app.otherElements["native-player"].tap()
-        }
-        let shown = skip.waitForExistence(timeout: 3)
+        let shown = skip.waitForExistence(timeout: 20)
         if !shown {
             attachScreenshot(of: app, named: "player-no-skip")
             print(app.debugDescription)

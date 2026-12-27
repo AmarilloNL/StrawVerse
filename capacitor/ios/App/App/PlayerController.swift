@@ -209,8 +209,8 @@ final class PlayerViewController: AVPlayerViewController {
 }
 
 /// Plays one item full screen with Picture in Picture, and saves watch history every 15 s,
-/// on pause and once on close. Skip Intro, Skip Outro and Next Episode are contextual actions.
-/// Main thread only.
+/// on pause and once on close. Skip Intro, Skip Outro and Next Episode are buttons over the video
+/// (AVPlayerViewController's contextualActions are tvOS only). Main thread only.
 final class PlayerController: NSObject, AVPlayerViewControllerDelegate {
     let player: AVPlayer
     private(set) var item: PlaybackItem
@@ -232,6 +232,13 @@ final class PlayerController: NSObject, AVPlayerViewControllerDelegate {
     private var unsavedPlaySecs = 0.0
     private var lastSavedTime: Double?
     private var shownActions: [String] = []
+    private let actionsView: UIStackView = {
+        let stack = UIStackView()
+        stack.axis = .horizontal
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        return stack
+    }()
     #if DEBUG
     private lazy var positionLabel = UILabel(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
     private lazy var startLabel = UILabel(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
@@ -301,6 +308,12 @@ final class PlayerController: NSObject, AVPlayerViewControllerDelegate {
             controller.contentOverlayView?.addSubview(label)
         }
         #endif
+        // Above the playback controls and clear of the scrubber; it stays when the controls hide
+        controller.view.addSubview(actionsView)
+        NSLayoutConstraint.activate([
+            actionsView.trailingAnchor.constraint(equalTo: controller.view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
+            actionsView.bottomAnchor.constraint(equalTo: controller.view.safeAreaLayoutGuide.bottomAnchor, constant: -90),
+        ])
         viewController = controller
 
         observeItem()
@@ -459,10 +472,16 @@ final class PlayerController: NSObject, AVPlayerViewControllerDelegate {
 
     private func showActions(_ actions: [(String, () -> Void)]) {
         let titles = actions.map { $0.0 }
-        guard titles != shownActions, let viewController else { return }
+        guard titles != shownActions else { return }
         shownActions = titles
-        if #available(iOS 16.0, *) {
-            viewController.contextualActions = actions.map { action in UIAction(title: action.0) { _ in action.1() } }
+        actionsView.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for action in actions {
+            var look = UIButton.Configuration.filled()
+            look.title = action.0
+            look.cornerStyle = .capsule
+            look.baseBackgroundColor = UIColor.black.withAlphaComponent(0.65)
+            look.baseForegroundColor = .white
+            actionsView.addArrangedSubview(UIButton(configuration: look, primaryAction: UIAction { _ in action.1() }))
         }
     }
 
