@@ -448,7 +448,8 @@ final class PlayerController: NSObject, AVPlayerViewControllerDelegate {
         #endif
         guard !isClosed, started else { return }
         updateActions(seconds)
-        if Date().timeIntervalSince(lastSave) >= 15 { save("tick") }
+        // The time observer also fires as playback pauses; that save is the pause's (playbackChanged)
+        if player.rate != 0, Date().timeIntervalSince(lastSave) >= 15 { save("tick") }
     }
 
     /// Skip Intro / Skip Outro inside a skip range (PlayerActivity.checkSkipIntervals), Next Episode in the
