@@ -51,17 +51,18 @@ final class PlayerUITests: XCTestCase {
     // (AppTests) cover the GUI side.
     func testPlayStreamedEpisode() throws {
         // Episode 2: its first server does not resolve, the second is the local HLS, with an SRT and an
-        // intro from 0 to 5 s. Skip Intro shows until 4.5 s, so it is tapped as soon as it is there.
+        // intro from 0 to 5 s. Skip Intro shows until 4.5 s; at half speed (playerSpeed) that is 9 s, and
+        // the button is looked for at once, as each look at the app takes seconds.
         let app = launchPlaying(episodeId: "ci-stream-2", number: 2, subdub: "softsub")
-        let time = waitForPlayer(app, screenshot: false, timeout: 300)
         let skip = app.buttons["Skip Intro"]
-        let shown = skip.waitForExistence(timeout: 20)
+        let shown = skip.waitForExistence(timeout: 300)
         if !shown {
             attachScreenshot(of: app, named: "player-no-skip")
             print(app.debugDescription)
         }
         XCTAssertTrue(shown, "no Skip Intro action")
         skip.tap()
+        let time = waitForPlayer(app, screenshot: false)
         let after = waitForPosition(time, above: 4.99, within: 3)
         print("position after Skip Intro: \(position(time).map { String(format: "%.1f", $0) } ?? "none") s")
         XCTAssertTrue(after, "Skip Intro did not move playback to 5 s")
@@ -91,7 +92,7 @@ final class PlayerUITests: XCTestCase {
     }
 
     /// Launches the app so it plays this CI extension episode as soon as its backend answers, with the
-    /// options InfoView.jsx and nativePlayer.js send for it (autoSkipIntro off, so Skip Intro shows).
+    /// options InfoView.jsx and nativePlayer.js send for it (autoSkipIntro off, so Skip Intro shows; half speed).
     private func launchPlaying(episodeId: String, number: Int, subdub: String) -> XCUIApplication {
         let episodes: [[String: Any]] = [
             ["id": "ci-local-1", "number": 1, "title": "Episode 1", "langs": ["sub"]],
@@ -103,7 +104,7 @@ final class PlayerUITests: XCTestCase {
             "type": "Anime", "animeId": "ci-local", "episodeId": episodeId, "episodeNumber": number,
             "downloaded": false, "subdub": subdub, "provider": "@CITest/citest", "animeTitle": "CI Test",
             "malid": "", "image": "", "episodesList": list, "autoSkipIntro": false, "autoPlayNextEpisode": true,
-            "playerSpeed": 1, "preferredSubtitleLanguages": ["English"],
+            "playerSpeed": 0.5, "preferredSubtitleLanguages": ["English"],
         ]
         let app = XCUIApplication()
         app.launchEnvironment["STRAWVERSE_UITEST_PLAY"] =
