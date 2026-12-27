@@ -32,8 +32,8 @@ test("addSubtitleRenditions adds a rendition per sub and puts every variant in t
     [
       "#EXTM3U",
       "#EXT-X-VERSION:3",
-      `#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",DEFAULT=NO,AUTOSELECT=NO,URI="${subsUri("https://cdn.test/en.srt", "https://site.test/")}"`,
-      `#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Spanish",DEFAULT=YES,AUTOSELECT=YES,URI="${subsUri("https://cdn.test/es.vtt", "https://site.test/")}"`,
+      `#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",DEFAULT=NO,AUTOSELECT=NO,URI="${subsUri("https://cdn.test/en.srt", "https://site.test/")}"`,
+      `#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Spanish",LANGUAGE="es",DEFAULT=YES,AUTOSELECT=YES,URI="${subsUri("https://cdn.test/es.vtt", "https://site.test/")}"`,
       '#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360,SUBTITLES="subs"',
       "http://p/360.m3u8",
       '#EXT-X-STREAM-INF:BANDWIDTH=2000000,SUBTITLES="subs"',
@@ -50,7 +50,7 @@ test("the preferred language also matches language codes, and with no match noth
   ];
   const master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n";
   const english = addSubtitleRenditions(master, coded, proxy, { preferredLanguages: ["English"] });
-  assert.match(english, /NAME="eng-2",DEFAULT=YES,AUTOSELECT=YES/);
+  assert.match(english, /NAME="eng-2",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES/);
   assert.match(english, /NAME="Português",DEFAULT=NO,AUTOSELECT=NO/);
   const none = addSubtitleRenditions(master, coded, proxy, { preferredLanguages: [] });
   assert.doesNotMatch(none, /DEFAULT=YES/);
@@ -63,7 +63,7 @@ test("a media playlist is wrapped in a one-variant master", () => {
     addSubtitleRenditions(media, subs.slice(0, 1), proxy, { variantUri: variant, preferredLanguages: ["English"] }),
     [
       "#EXTM3U",
-      `#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",DEFAULT=YES,AUTOSELECT=YES,URI="${subsUri("https://cdn.test/en.srt")}"`,
+      `#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="${subsUri("https://cdn.test/en.srt")}"`,
       '#EXT-X-STREAM-INF:BANDWIDTH=1000000,SUBTITLES="subs"',
       variant,
       "",

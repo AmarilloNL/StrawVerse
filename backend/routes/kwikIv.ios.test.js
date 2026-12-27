@@ -115,7 +115,7 @@ test("on iOS the subs parameter adds renditions; a media playlist is wrapped in 
   const { text } = await get(t, true, m3u8("https://cdn.test/v/plain.m3u8", extra));
   const lines = text.split("\n");
   assert.equal(lines[0], "#EXTM3U");
-  assert.match(lines[1], /^#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",DEFAULT=YES,AUTOSELECT=YES,URI="http:\/\/127\.0\.0\.1:9545\/api\/stream\/subs\.m3u8\?src=https%3A%2F%2Fcdn\.test%2Fen\.srt&referer=https%3A%2F%2Fsite\.test%2F"$/);
+  assert.match(lines[1], /^#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="http:\/\/127\.0\.0\.1:9545\/api\/stream\/subs\.m3u8\?src=https%3A%2F%2Fcdn\.test%2Fen\.srt&referer=https%3A%2F%2Fsite\.test%2F"$/);
   assert.equal(lines[2], '#EXT-X-STREAM-INF:BANDWIDTH=1000000,SUBTITLES="subs"');
   assert.equal(
     lines[3],

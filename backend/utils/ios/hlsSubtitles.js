@@ -78,6 +78,13 @@ function isLanguage(label, language) {
   return s.split(/[\s\-_,()[\]]+/).some((token) => codes.includes(token));
 }
 
+// The two-letter code of a known language the label names, for LANGUAGE: AVFoundation names a rendition
+// without one "Unknown"
+function languageCode(label) {
+  const name = Object.keys(LANGUAGE_CODES).find((language) => isLanguage(label, language));
+  return name ? LANGUAGE_CODES[name][0] : null;
+}
+
 const usable = (sub) =>
   typeof sub?.url === "string" && /^https?:\/\//i.test(sub.url) && !/thumbnail/i.test(`${sub.kind || ""} ${sub.lang || ""} ${sub.label || ""}`);
 
@@ -104,8 +111,10 @@ function addSubtitleRenditions(masterText, subs, proxyBase, { variantUri, refere
     for (let n = 2; names.has(name); n++) name = `${base} ${n}`; // NAME must be unique in the group
     names.add(name);
     const on = i === preferred ? "YES" : "NO";
+    const code = languageCode(sub.label || sub.lang);
+    const language = code ? `,LANGUAGE="${code}"` : "";
     const uri = `${proxyBase}/api/stream/subs.m3u8?src=${encodeURIComponent(sub.url)}${refParam}`;
-    return `#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="${name}",DEFAULT=${on},AUTOSELECT=${on},URI="${uri}"`;
+    return `#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="${name}"${language},DEFAULT=${on},AUTOSELECT=${on},URI="${uri}"`;
   });
 
   if (!isMaster) {
