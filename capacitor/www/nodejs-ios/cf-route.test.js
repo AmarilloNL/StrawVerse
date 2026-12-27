@@ -2,7 +2,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 
-const { iosRoute, createVerificationGuard } = require(path.join(__dirname, "cf-route.js"));
+const fs = require("node:fs");
+const { iosRoute, createVerificationGuard, afterNativeFailure } = require(path.join(__dirname, "cf-route.js"));
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform");
 function on(name, fn) {
@@ -72,26 +73,71 @@ test("other platforms are left to their own adapter", () => {
   }
 });
 
-test("a domain still challenged within a minute of its check fails with a clear error and no new sheet", () => {
+test("within a minute of its check a domain fails with a clear error only for a request sent with that check's clearance", () => {
   let now = 1_000_000;
   const guard = createVerificationGuard({ now: () => now });
-  assert.equal(guard.stillBlocked("animepahe.ru"), null, "never checked: the sheet may open");
-  guard.passed("animepahe.ru");
+  const withIt = { retried: false, cookie: "a=1; cf_clearance=NEW; __cf_bm=x" };
+  assert.equal(guard.decide("animepahe.ru", withIt), "sheet", "never checked: the sheet may open");
+  guard.passed("animepahe.ru", "NEW");
   now += 59_000;
-  const error = guard.stillBlocked("animepahe.ru");
+
+  // Sent before the check passed (in flight while the sheet was open): one retry with the new clearance, no sheet
+  assert.equal(guard.decide("animepahe.ru", { retried: false, cookie: "" }), "retry");
+  assert.equal(guard.decide("animepahe.ru", { retried: false, cookie: "cf_clearance=OLD" }), "retry");
+  assert.equal(guard.decide("animepahe.ru", { retried: false, cookie: "not_cf_clearance=NEW" }), "retry");
+
+  // Sent with this check's clearance, or already retried once: the clear error
+  const error = guard.decide("animepahe.ru", withIt);
   assert.ok(error instanceof Error);
   assert.equal(error.message, "AnimePahe is still blocked after verification. Try again in a minute.");
   assert.equal(error.code, "CF_STILL_BLOCKED");
   assert.equal(error.notify, true, "the first one is shown to the user");
-  assert.equal(guard.stillBlocked("animepahe.ru").notify, false, "once per check, not per request");
-  assert.equal(guard.stillBlocked("kwik.cx"), null, "another domain is not affected");
+  assert.equal(guard.decide("animepahe.ru", { retried: true, cookie: "" }).notify, false, "once per check, not per request");
+  assert.ok(guard.recentlyPassed("animepahe.ru"));
+
+  assert.equal(guard.decide("kwik.cx", withIt), "sheet", "another domain is not affected");
+  assert.equal(guard.recentlyPassed("kwik.cx"), false);
   now += 2_000;
-  assert.equal(guard.stillBlocked("animepahe.ru"), null, "after a minute the sheet may open again");
+  assert.equal(guard.decide("animepahe.ru", withIt), "sheet", "after a minute the sheet may open again");
+  assert.equal(guard.recentlyPassed("animepahe.ru"), false);
+
   // A new pass shows its own message again
-  guard.passed("animepahe.ru");
-  assert.equal(guard.stillBlocked("animepahe.ru").notify, true);
-  guard.passed("kwik.cx");
-  assert.equal(guard.stillBlocked("kwik.cx").message, "Kwik is still blocked after verification. Try again in a minute.");
-  guard.passed("127.0.0.1");
-  assert.equal(guard.stillBlocked("127.0.0.1").message, "127.0.0.1 is still blocked after verification. Try again in a minute.");
+  guard.passed("animepahe.ru", "NEWER");
+  assert.equal(guard.decide("animepahe.ru", { retried: false, cookie: "cf_clearance=NEWER" }).notify, true);
+  guard.passed("kwik.cx", "k");
+  assert.equal(guard.decide("kwik.cx", { retried: true }).message, "Kwik is still blocked after verification. Try again in a minute.");
+  guard.passed("127.0.0.1", "c");
+  assert.equal(guard.decide("127.0.0.1", { retried: true }).message, "127.0.0.1 is still blocked after verification. Try again in a minute.");
+});
+
+test("a request the app could not make is sent from Node, and Node's answer or error is the one the caller sees", async () => {
+  const nativeTimeout = new Error("Native request timeout");
+  // Node answers: that answer
+  assert.deepEqual(await afterNativeFailure(nativeTimeout, async () => ({ status: 200 })), { status: 200 });
+  // Node fails too: Node's error, with its response for the interceptor (the sheet, the guard)
+  const nodeError = Object.assign(new Error("Request failed with status code 403"), { response: { status: 403 } });
+  await assert.rejects(
+    afterNativeFailure(nativeTimeout, async () => {
+      throw nodeError;
+    }),
+    (e) => e === nodeError,
+  );
+  // The app got the site's answer: it stands, and Node is not asked
+  const answered = Object.assign(new Error("Request failed with status code 403"), { response: { status: 403 } });
+  let asked = false;
+  await assert.rejects(
+    afterNativeFailure(answered, async () => {
+      asked = true;
+    }),
+    (e) => e === answered,
+  );
+  assert.equal(asked, false);
+});
+
+test("on iOS the native-request timeout messages carry no URL", () => {
+  const root = path.join(__dirname, "..", "..", "..");
+  const main = fs.readFileSync(path.join(root, "capacitor/www/nodejs/main.js"), "utf8");
+  const bridge = fs.readFileSync(path.join(root, "gui/src/utils/nativeBridge.js"), "utf8");
+  assert.match(main, /isIOS\s*\?\s*"Native request timeout"\s*:\s*`Native request timeout for \$\{config\.url\}`/);
+  assert.match(bridge, /getPlatform\?\.\(\) === "ios"\s*\?\s*"Native request timeout"\s*:\s*`Native request timeout for \$\{data\.url\}`/);
 });
