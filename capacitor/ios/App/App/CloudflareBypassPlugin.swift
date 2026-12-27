@@ -23,37 +23,32 @@ public class CloudflareBypassPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentInte
     /// Opens an episode in the native player, with the options PlayerActivity takes. A downloaded episode is
     /// the backend's `/video` route; a stream tries the episode's servers in order until one plays.
     @objc func playVideo(_ call: CAPPluginCall) {
-        let episode = EpisodeRequest(
-            type: call.getString("type") ?? "Anime", animeId: call.getString("animeId") ?? "",
-            episodeId: call.getString("episodeId") ?? "", number: call.getDouble("episodeNumber") ?? 0,
-            downloaded: call.getBool("downloaded") ?? false, subdub: call.getString("subdub") ?? "sub",
-            provider: call.getString("provider") ?? "", title: call.getString("animeTitle") ?? "",
-            image: call.getString("image") ?? "", malid: call.getString("malid") ?? "",
-            languages: call.getArray("preferredSubtitleLanguages", String.self) ?? ["English"])
-        let speed = Float(call.getDouble("playerSpeed") ?? 1)
-        // nativePlayer.js sends the list as a JSON string
-        let episodes = (call.getString("episodesList")?.data(using: .utf8))
-            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] }
-            ?? call.options["episodesList"] as? [[String: Any]] ?? []
-        let autoSkipIntro = call.getBool("autoSkipIntro") ?? false
-        let autoPlayNext = call.getBool("autoPlayNextEpisode") ?? true
+        let options = PlayOptions(call.options ?? [:])
         Task { @MainActor in
-            playRequest += 1
-            let request = playRequest
-            player?.close()
+            open(options, resolve: { call.resolve() }, reject: { call.reject($0) })
+        }
+    }
+
+    @MainActor private func open(_ options: PlayOptions, resolve: @escaping () -> Void,
+                                 reject: @escaping (String) -> Void) {
+        let episode = options.episode
+        playRequest += 1
+        let request = playRequest
+        player?.close()
+        Task { @MainActor in
             do {
                 let opened = try await resolveEpisode(episode)
                 // A second Play while this one resolved: that one opens
-                guard request == playRequest else { return call.reject("Replaced by a newer Play") }
+                guard request == playRequest else { return reject("Replaced by a newer Play") }
                 guard let (item, servers) = opened else {
                     showMessage(episode.downloaded ? "No video sources found for this episode." : "No working server found")
-                    return call.reject(episode.downloaded ? "No video sources found" : "No working server found")
+                    return reject(episode.downloaded ? "No video sources found" : "No working server found")
                 }
-                guard let presenter = topViewController() else { return call.reject("No view to show the player on") }
-                let controller = PlayerController(item: item, history: episode.history, speed: speed)
-                controller.autoSkipIntro = autoSkipIntro
-                controller.autoPlayNext = autoPlayNext
-                wire(controller, episode, servers, episodes)
+                guard let presenter = topViewController() else { return reject("No view to show the player on") }
+                let controller = PlayerController(item: item, history: episode.history, speed: options.speed)
+                controller.autoSkipIntro = options.autoSkipIntro
+                controller.autoPlayNext = options.autoPlayNext
+                wire(controller, episode, servers, options.episodes)
                 controller.onClose = { [weak self, weak controller] in
                     if let self, self.player === controller { self.player = nil }
                 }
@@ -64,15 +59,33 @@ public class CloudflareBypassPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentInte
                 } else {
                     controller.present(from: presenter)
                 }
-                call.resolve()
+                resolve()
             } catch {
                 NSLog("[player] the backend did not answer: %@", String(describing: type(of: error)))
-                guard request == playRequest else { return call.reject("Replaced by a newer Play") }
+                guard request == playRequest else { return reject("Replaced by a newer Play") }
                 showMessage("The episode could not be loaded.")
-                call.reject(error.localizedDescription)
+                reject(error.localizedDescription)
             }
         }
     }
+
+    #if DEBUG
+    /// UI tests only: STRAWVERSE_UITEST_PLAY holds playVideo's options as JSON (gui/src/utils/nativePlayer.js),
+    /// played once the backend answers. Debug builds alone contain this, as with STRAWVERSE_SELFTEST_ALLOWED.
+    override public func load() {
+        guard let json = ProcessInfo.processInfo.environment["STRAWVERSE_UITEST_PLAY"],
+              let options = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] else { return }
+        Task { @MainActor in
+            // /health answers once the server listens, after the extensions have loaded (main.js)
+            for _ in 0..<150 {
+                if (try? await BackendClient.get(path: "/health", query: [:])) != nil { break }
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+            NSLog("[player] UI test play")
+            open(PlayOptions(options), resolve: {}, reject: { _ in })
+        }
+    }
+    #endif
 
     /// The item to open, and for a stream the servers left to fall back on; nil when nothing plays.
     @MainActor private func resolveEpisode(_ episode: EpisodeRequest) async throws -> (PlaybackItem, StreamServers?)? {
@@ -300,5 +313,34 @@ final class StreamServers {
         }
         return PlaybackItem.proxyURL(stream: stream, isM3U8: isM3U8, headers: headers,
                                      subtitles: subs, languages: episode.languages)
+    }
+}
+
+/// playVideo's options as the GUI sends them (gui/src/utils/nativePlayer.js, InfoView.jsx playOnAndroid).
+struct PlayOptions {
+    let episode: EpisodeRequest
+    let speed: Float
+    let episodes: [[String: Any]]
+    let autoSkipIntro: Bool
+    let autoPlayNext: Bool
+
+    init(_ options: [AnyHashable: Any]) {
+        func string(_ key: String) -> String? { options[key] as? String }
+        func number(_ key: String) -> Double? { (options[key] as? NSNumber)?.doubleValue }
+        func flag(_ key: String) -> Bool? { (options[key] as? NSNumber)?.boolValue }
+        episode = EpisodeRequest(
+            type: string("type") ?? "Anime", animeId: string("animeId") ?? "",
+            episodeId: string("episodeId") ?? "", number: number("episodeNumber") ?? 0,
+            downloaded: flag("downloaded") ?? false, subdub: string("subdub") ?? "sub",
+            provider: string("provider") ?? "", title: string("animeTitle") ?? "",
+            image: string("image") ?? "", malid: string("malid") ?? "",
+            languages: options["preferredSubtitleLanguages"] as? [String] ?? ["English"])
+        speed = Float(number("playerSpeed") ?? 1)
+        // nativePlayer.js sends the list as a JSON string
+        episodes = (string("episodesList")?.data(using: .utf8))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] }
+            ?? options["episodesList"] as? [[String: Any]] ?? []
+        autoSkipIntro = flag("autoSkipIntro") ?? false
+        autoPlayNext = flag("autoPlayNextEpisode") ?? true
     }
 }

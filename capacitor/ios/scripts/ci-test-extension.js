@@ -8,12 +8,11 @@ const unresolved = { name: "Unresolvable", quality: "720p", isUnresolved: true, 
 
 module.exports = {
   name: "citest",
-  // Info for the title, so the download saves it with this provider and its page lists the episodes below
-  async AnimeInfo(id) {
-    return { id, title: "CI Test", type: "TV", status: "Completed", description: "Big Buck Bunny test media", genres: [] };
+  async AnimeInfo() {
+    return null;
   },
   // Episode 1 is the downloaded one; 2 streams with an SRT and an intro; 3 has no working server.
-  // Their languages give each Play button its own label (SOFT SUB, SOFT DUB) on the title's page.
+  // PlayerUITests plays 2 and 3 with this list as the GUI's episodesList.
   async fetchEpisode() {
     return {
       episodes: [

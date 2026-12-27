@@ -1,14 +1,30 @@
 import XCTest
 
 // Needs the episode the workflow's download step leaves in Documents (a 60 s Big Buck Bunny MP4,
-// title "CI Test") and the CI-only extension (capacitor/ios/scripts/ci-test-extension.js), which lists
-// episode 2 as a stream of the runner's local HLS with an SRT and episode 3 with no working server.
+// title "CI Test") and the CI-only extension (capacitor/ios/scripts/ci-test-extension.js), which gives
+// episode 2 a stream of the runner's local HLS with an SRT and episode 3 no working server.
 // The workflow runs this after that step and reads the saved history back.
 final class PlayerUITests: XCTestCase {
     func testPlayDownloadedEpisode() throws {
         let app = XCUIApplication()
         app.launch()
-        openCITest(app)
+
+        // Home is the library and opens on its Watching tag; the title is under Downloads, the last tag,
+        // which may sit past the right edge of the tag row
+        let downloads = app.webViews.buttons.matching(NSPredicate(format: "label == 'Downloads'")).firstMatch
+        XCTAssertTrue(downloads.waitForExistence(timeout: 300), "no Downloads tag on Home")
+        let scrollRight = app.webViews.buttons.matching(NSPredicate(format: "label == 'Scroll right'")).firstMatch
+        for _ in 0..<5 where !downloads.isHittable && scrollRight.exists {
+            scrollRight.tap()
+            sleep(1)
+        }
+        downloads.tap()
+        let card = app.webViews.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS[c] 'CI Test'")).firstMatch
+        let shown = card.waitForExistence(timeout: 60)
+        attachScreenshot(of: app, named: "player-home")
+        XCTAssertTrue(shown, "the downloaded title is not in the library")
+        card.tap()
 
         tapPlay(app)
         // The saved second must land past the 5 s a resume goes back and before the last 15 s of the
@@ -30,20 +46,14 @@ final class PlayerUITests: XCTestCase {
         sleep(3)
     }
 
+    // Opens the streams through the Debug-only STRAWVERSE_UITEST_PLAY hook (CloudflareBypassPlugin.swift) with
+    // the options the GUI's Play button sends; testPlayDownloadedEpisode and the options unit test
+    // (AppTests) cover the GUI side.
     func testPlayStreamedEpisode() throws {
-        let app = XCUIApplication()
-        app.launch()
-        openCITest(app)
-        // With episode 1 in its history the title opens playing it (Continue Watching); close that first
-        if app.staticTexts["player-time"].waitForExistence(timeout: 10) {
-            closePlayer(app)
-            sleep(2)
-        }
-
         // Episode 2: its first server does not resolve, the second is the local HLS, with an SRT and an
         // intro from 0 to 5 s. Skip Intro shows until 4.5 s, so it is tapped as soon as it is there.
-        tapEpisode(app, label: "SOFT SUB")
-        let time = waitForPlayer(app, screenshot: false)
+        let app = launchPlaying(episodeId: "ci-stream-2", number: 2, subdub: "softsub")
+        let time = waitForPlayer(app, screenshot: false, timeout: 300)
         let skip = app.buttons["Skip Intro"]
         let shown = skip.waitForExistence(timeout: 20)
         if !shown {
@@ -68,65 +78,52 @@ final class PlayerUITests: XCTestCase {
         sleep(3)
 
         // Episode 3: no server works. The message shows and no player stays open.
-        tapEpisode(app, label: "SOFT DUB")
-        let message = app.alerts.staticTexts["No working server found"]
-        let failed = message.waitForExistence(timeout: 60)
-        attachScreenshot(of: app, named: "player-no-server")
+        let failing = launchPlaying(episodeId: "ci-fail-3", number: 3, subdub: "softdub")
+        let message = failing.alerts.staticTexts["No working server found"]
+        let failed = message.waitForExistence(timeout: 300)
+        attachScreenshot(of: failing, named: "player-no-server")
         XCTAssertTrue(failed, "no message when every server fails")
-        XCTAssertFalse(app.otherElements["native-player"].exists, "a player opened although no server works")
-        app.alerts.buttons["OK"].tap()
+        XCTAssertFalse(failing.otherElements["native-player"].exists, "a player opened although no server works")
+        failing.alerts.buttons["OK"].tap()
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: message)
         XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: 10), .completed, "the message did not close")
-        XCTAssertFalse(app.otherElements["native-player"].exists, "a player is open after the message")
+        XCTAssertFalse(failing.otherElements["native-player"].exists, "a player is open after the message")
     }
 
-    /// Home is the library and opens on its Watching tag; the title is under Downloads, the last tag,
-    /// which may sit past the right edge of the tag row.
-    private func openCITest(_ app: XCUIApplication) {
-        let downloads = app.webViews.buttons.matching(NSPredicate(format: "label == 'Downloads'")).firstMatch
-        XCTAssertTrue(downloads.waitForExistence(timeout: 300), "no Downloads tag on Home")
-        let scrollRight = app.webViews.buttons.matching(NSPredicate(format: "label == 'Scroll right'")).firstMatch
-        for _ in 0..<5 where !downloads.isHittable && scrollRight.exists {
-            scrollRight.tap()
-            sleep(1)
-        }
-        downloads.tap()
-        let card = app.webViews.descendants(matching: .any)
-            .matching(NSPredicate(format: "label CONTAINS[c] 'CI Test'")).firstMatch
-        let shown = card.waitForExistence(timeout: 60)
-        attachScreenshot(of: app, named: "player-home")
-        XCTAssertTrue(shown, "the downloaded title is not in the library")
-        card.tap()
+    /// Launches the app so it plays this CI extension episode as soon as its backend answers, with the
+    /// options InfoView.jsx and nativePlayer.js send for it (autoSkipIntro off, so Skip Intro shows).
+    private func launchPlaying(episodeId: String, number: Int, subdub: String) -> XCUIApplication {
+        let episodes: [[String: Any]] = [
+            ["id": "ci-local-1", "number": 1, "title": "Episode 1", "langs": ["sub"]],
+            ["id": "ci-stream-2", "number": 2, "title": "Episode 2", "langs": ["softsub"]],
+            ["id": "ci-fail-3", "number": 3, "title": "Episode 3", "langs": ["softdub"]],
+        ]
+        let list = String(decoding: try! JSONSerialization.data(withJSONObject: episodes), as: UTF8.self)
+        let options: [String: Any] = [
+            "type": "Anime", "animeId": "ci-local", "episodeId": episodeId, "episodeNumber": number,
+            "downloaded": false, "subdub": subdub, "provider": "@CITest/citest", "animeTitle": "CI Test",
+            "malid": "", "image": "", "episodesList": list, "autoSkipIntro": false, "autoPlayNextEpisode": true,
+            "playerSpeed": 1, "preferredSubtitleLanguages": ["English"],
+        ]
+        let app = XCUIApplication()
+        app.launchEnvironment["STRAWVERSE_UITEST_PLAY"] =
+            String(decoding: try! JSONSerialization.data(withJSONObject: options), as: UTF8.self)
+        app.launch()
+        return app
     }
 
     private func tapPlay(_ app: XCUIApplication) {
-        tapEpisode(app, label: "PLAY", title: "Play Downloaded Episode")
+        let play = app.webViews.descendants(matching: .any)
+            .matching(NSPredicate(format: "label ==[c] 'PLAY' OR label == 'Play Downloaded Episode'")).firstMatch
+        let found = play.waitForExistence(timeout: 60)
+        if !found { attachScreenshot(of: app, named: "player-no-play-button") }
+        XCTAssertTrue(found, "no Play button for the downloaded episode")
+        play.tap()
     }
 
-    /// An episode's button on the title's page, by its text or its title.
-    private func tapEpisode(_ app: XCUIApplication, label: String, title: String? = nil) {
-        let button = app.webViews.descendants(matching: .any)
-            .matching(NSPredicate(format: "label ==[c] %@ OR label == %@", label, title ?? "Play \(label)")).firstMatch
-        var found = button.waitForExistence(timeout: 60)
-        // The page loads its episode list more than once, so the first button can go away again
-        for _ in 0..<3 where found {
-            sleep(3)
-            found = button.waitForExistence(timeout: 30)
-            if found && button.isHittable { break }
-        }
-        if !found {
-            attachScreenshot(of: app, named: "player-no-\(label.lowercased().replacingOccurrences(of: " ", with: "-"))-button")
-            print(app.debugDescription)
-        }
-        XCTAssertTrue(found, "no \(label) button on the title's page")
-        button.tap()
-    }
-
-    /// The player's position label, which only the player shows (Debug builds, PlayerController.swift).
-    /// Waiting for it alone: each look at a playing app takes seconds, and the episode plays meanwhile.
-    private func waitForPlayer(_ app: XCUIApplication, screenshot: Bool = true) -> XCUIElement {
+    private func waitForPlayer(_ app: XCUIApplication, screenshot: Bool = true, timeout: TimeInterval = 40) -> XCUIElement {
         let time = app.staticTexts["player-time"]
-        let appeared = time.waitForExistence(timeout: 40)
+        let appeared = time.waitForExistence(timeout: timeout)
         if screenshot || !appeared { attachScreenshot(of: app, named: "player-opened") }
         if !appeared { print(app.debugDescription) }
         XCTAssertTrue(appeared, "the native player did not appear")

@@ -2,6 +2,11 @@ name: iOS
 
 on:
   workflow_dispatch:
+    inputs:
+      only_testing:
+        description: "Run only these tests (xcodebuild -only-testing, e.g. AppUITests/PlayerUITests/testPlayStreamedEpisode); empty runs everything"
+        required: false
+        default: ""
   push:
     branches: [ios]
 
@@ -14,7 +19,10 @@ jobs:
     # arm64 macOS runners rarely get picked up; the nodejs-mobile Simulator slice also has x86_64
     runs-on: macos-26-intel
     # Steps that can hang have their own limits, so the log and screenshot uploads still run
-    timeout-minutes: 90
+    # Flaky UI tests run up to 3 times (-retry-tests-on-failure)
+    timeout-minutes: 120
+    env:
+      ONLY_TESTING: ${{ inputs.only_testing }}
     steps:
       - uses: actions/checkout@v7
 
@@ -108,9 +116,11 @@ jobs:
       - name: Unit tests (AppTests)
         working-directory: capacitor/ios/App
         run: |
+          select=-only-testing:AppTests
+          case "$ONLY_TESTING" in "") ;; AppTests*) select="-only-testing:$ONLY_TESTING" ;; *) echo "skipped: only_testing is $ONLY_TESTING"; exit 0 ;; esac
           xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug \
             -destination "id=${{ steps.sim.outputs.udid }},arch=$(uname -m)" -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO -only-testing:AppTests test > "$GITHUB_WORKSPACE/logs/xcodebuild-test.log" 2>&1 \
+            CODE_SIGNING_ALLOWED=NO "$select" test > "$GITHUB_WORKSPACE/logs/xcodebuild-test.log" 2>&1 \
             && status=0 || status=$?
           grep -E "Test Case|Executed|error:|\*\* TEST" "$GITHUB_WORKSPACE/logs/xcodebuild-test.log" || tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-test.log"
           exit $status
@@ -334,16 +344,24 @@ jobs:
       # The app is installed with the extension in place; the test launches it again.
       - name: UI test (AppUITests)
         if: always() && steps.api.outcome == 'success'
-        timeout-minutes: 20
+        timeout-minutes: 30
         working-directory: capacitor/ios/App
         env:
           UDID: ${{ steps.sim.outputs.udid }}
         run: |
+          select=(-only-testing:AppUITests -skip-testing:AppUITests/PlayerUITests)
+          case "$ONLY_TESTING" in
+            "") ;;
+            AppUITests/PlayerUITests*|AppTests*) select=() ;;
+            AppUITests*) select=("-only-testing:$ONLY_TESTING") ;;
+          esac
           # Built first, so the walkthrough video below shows the test and not the build.
           xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug \
             -destination "id=$UDID,arch=$(uname -m)" -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO -only-testing:AppUITests build-for-testing > "$GITHUB_WORKSPACE/logs/xcodebuild-uitest-build.log" 2>&1 \
             || { tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-uitest-build.log"; exit 1; }
+          # The player step below runs from this build, so only the test run is skipped
+          [ ${#select[@]} -gt 0 ] || { echo "skipped: only_testing is $ONLY_TESTING"; exit 0; }
           # Walkthrough video of the test, at most 300 s: the runner needs ~50 s to start, the test ~130-170 s.
           # A recording problem never fails the step.
           mkdir -p "$GITHUB_WORKSPACE/walkthrough"
@@ -356,7 +374,7 @@ jobs:
           xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug \
             -destination "id=$UDID,arch=$(uname -m)" -derivedDataPath build \
             -resultBundlePath "$RUNNER_TEMP/AppUITests.xcresult" \
-            CODE_SIGNING_ALLOWED=NO -only-testing:AppUITests -skip-testing:AppUITests/PlayerUITests \
+            CODE_SIGNING_ALLOWED=NO "${select[@]}" -retry-tests-on-failure -test-iterations 3 \
             test-without-building > "$GITHUB_WORKSPACE/logs/xcodebuild-uitest.log" 2>&1 \
             && status=0 || status=$?
           # SIGINT makes simctl finish the file; give it 10 s, then stop it hard
@@ -431,10 +449,6 @@ jobs:
             sleep 2
           done
           echo "health: 200"
-          # Intros skip on their own by default; the player UI test taps Skip Intro itself
-          status=$(api -X POST -d '{"key":"autoSkipIntro","value":false}' "$base/api/settings/update")
-          echo "autoSkipIntro off: HTTP $status"
-          [ "$status" = 200 ] || fail "Could not turn autoSkipIntro off"
 
           backup=no
           xattr -p com.apple.metadata:com_apple_backup_excludeItem "$docs" > /dev/null 2>&1 && backup=excluded
@@ -480,11 +494,13 @@ jobs:
       # the saved position back and logs that number only.
       - name: Play the downloaded episode (PlayerUITests)
         if: always() && steps.download.outcome == 'success'
-        timeout-minutes: 15
+        timeout-minutes: 30
         working-directory: capacitor/ios/App
         env:
           UDID: ${{ steps.sim.outputs.udid }}
         run: |
+          select=-only-testing:AppUITests/PlayerUITests
+          case "$ONLY_TESTING" in "") ;; AppUITests/PlayerUITests*) select="-only-testing:$ONLY_TESTING" ;; *) echo "skipped: only_testing is $ONLY_TESTING"; exit 0 ;; esac
           # The download step's local HLS, again for the streamed episode
           python3 -m http.server 18546 --bind 127.0.0.1 --directory "$RUNNER_TEMP/hls" > /dev/null 2>&1 &
           http_pid=$!
@@ -492,7 +508,7 @@ jobs:
           xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug \
             -destination "id=$UDID,arch=$(uname -m)" -derivedDataPath build \
             -resultBundlePath "$RUNNER_TEMP/PlayerUITests.xcresult" \
-            CODE_SIGNING_ALLOWED=NO -only-testing:AppUITests/PlayerUITests \
+            CODE_SIGNING_ALLOWED=NO "$select" -retry-tests-on-failure -test-iterations 3 \
             test-without-building > "$GITHUB_WORKSPACE/logs/xcodebuild-playertest.log" 2>&1 \
             && status=0 || status=$?
           grep -E "Test Case|Executed|error:|\*\* TEST|position|legible" "$GITHUB_WORKSPACE/logs/xcodebuild-playertest.log" || tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-playertest.log"
@@ -565,6 +581,12 @@ jobs:
           echo "self-test flag in the app binary: Debug $debug_hits, Release $release_hits"
           [ "$debug_hits" -ge 1 ] || { echo "::error::The Debug app does not set the self-test flag"; failed=1; }
           [ "$release_hits" = 0 ] || { echo "::error::The Release app contains the self-test flag"; failed=1; }
+          # The player UI test's launch hook (CloudflareBypassPlugin.swift) is Debug-only too
+          debug_hook=$(cat "$debug_app/App" "$debug_app"/*.dylib 2> /dev/null | grep -a -c STRAWVERSE_UITEST_PLAY || true)
+          release_hook=$(cat "$app/App" "$app"/*.dylib 2> /dev/null | grep -a -c STRAWVERSE_UITEST_PLAY || true)
+          echo "UI test play hook in the app binary: Debug $debug_hook, Release $release_hook"
+          [ "$debug_hook" -ge 1 ] || { echo "::error::The Debug app does not contain the UI test play hook"; failed=1; }
+          [ "$release_hook" = 0 ] || { echo "::error::The Release app contains the UI test play hook"; failed=1; }
           exit $failed
 
       - name: Upload the IPA

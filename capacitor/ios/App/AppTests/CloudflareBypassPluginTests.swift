@@ -149,6 +149,44 @@ final class CloudflareBypassPluginTests: XCTestCase {
         XCTAssertNil(PlaybackItem.proxyURL(stream: "file:///etc/hosts", isM3U8: false, headers: [:], subtitles: [], languages: []))
     }
 
+    // playVideo's options for a streamed episode exactly as InfoView.jsx and nativePlayer.js send them
+    // (episodesList as a JSON string), recorded from the CI title's SOFT SUB button
+    func testStreamedEpisodeOptionsFromTheGUI() throws {
+        let recorded = #"""
+        {"type":"Anime","animeId":"ci-local","episodeId":"ci-stream-2","episodeNumber":2,"downloaded":false,
+         "subdub":"softsub","provider":"@CITest/citest","animeTitle":"CI Test","malid":"","image":"",
+         "episodesList":"[{\"id\":\"ci-local-1\",\"number\":1,\"title\":\"Episode 1\",\"langs\":[\"sub\"]},{\"id\":\"ci-stream-2\",\"number\":2,\"title\":\"Episode 2\",\"langs\":[\"softsub\"]},{\"id\":\"ci-fail-3\",\"number\":3,\"title\":\"Episode 3\",\"langs\":[\"softdub\"]}]",
+         "autoSkipIntro":false,"autoPlayNextEpisode":true,"playerSpeed":1.25,"preferredSubtitleLanguages":["Spanish","English"]}
+        """#
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(recorded.utf8)) as? [String: Any])
+        let options = PlayOptions(json)
+        let episode = options.episode
+        XCTAssertEqual(episode.animeId, "ci-local")
+        XCTAssertEqual(episode.episodeId, "ci-stream-2")
+        XCTAssertEqual(episode.number, 2)
+        XCTAssertFalse(episode.downloaded)
+        XCTAssertEqual(episode.languages, ["Spanish", "English"])
+        XCTAssertEqual(episode.watchBody["ep"] as? String, "ci-stream-2")
+        XCTAssertEqual(episode.watchBody["provider"] as? String, "@CITest/citest")
+        XCTAssertEqual(episode.watchBody["subdub"] as? String, "softsub")
+        XCTAssertEqual(episode.watchBody["Downloaded"] as? Bool, false)
+        XCTAssertEqual(episode.history.title, "CI Test")
+        XCTAssertEqual(episode.history.number, 2)
+        XCTAssertEqual(options.speed, 1.25)
+        XCTAssertFalse(options.autoSkipIntro)
+        XCTAssertTrue(options.autoPlayNext)
+        XCTAssertEqual(options.episodes.count, 3)
+        XCTAssertEqual(episode.next(in: options.episodes)?.episodeId, "ci-fail-3")
+        // Options left out get the GUI's defaults
+        let bare = PlayOptions(["episodeId": "e", "episodesList": "not json"])
+        XCTAssertEqual(bare.episode.type, "Anime")
+        XCTAssertEqual(bare.episode.subdub, "sub")
+        XCTAssertEqual(bare.episode.languages, ["English"])
+        XCTAssertTrue(bare.episodes.isEmpty)
+        XCTAssertEqual(bare.speed, 1)
+        XCTAssertTrue(bare.autoPlayNext)
+    }
+
     func testNextEpisodeComesFromTheEpisodeList() throws {
         let list = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(#"""
         [{"id":"ep-3","number":3},{"id":"ep-1","number":1},{"id":2,"number":"2"}]
