@@ -134,7 +134,7 @@ jobs:
             -destination "id=${{ steps.sim.outputs.udid }},arch=$(uname -m)" -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO "$select" -retry-tests-on-failure -test-iterations 2 test > "$GITHUB_WORKSPACE/logs/xcodebuild-test.log" 2>&1 \
             && status=0 || status=$?
-          grep -E "Test Case|Executed|error:|\*\* TEST" "$GITHUB_WORKSPACE/logs/xcodebuild-test.log" || tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-test.log"
+          grep -E "Test Case|Executed|error:|\*\* TEST|WebKit warm-up" "$GITHUB_WORKSPACE/logs/xcodebuild-test.log" || tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-test.log"
           exit $status
 
       - name: Files app keys in the built app
