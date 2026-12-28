@@ -32,23 +32,35 @@ final class PlayerUITests: XCTestCase {
     }
 
     /// The library card's remove and tag buttons each take a tap of at least 44 x 44 pt (Apple's minimum)
-    /// and do not overlap; their icons stay small.
+    /// and do not overlap; their icons stay small. The download step's CI Badge title has 12 of 24 episodes:
+    /// its "12/24 Eps" badge shows in full and stays out of both buttons' tap boxes.
     func testLibraryCardButtons() throws {
         let app = XCUIApplication()
         app.launch()
         _ = showDownloadedTitle(app)
-        let remove = app.webViews.buttons.matching(NSPredicate(format: "label == 'Remove from Library'")).firstMatch
-        let tag = app.webViews.buttons
-            .matching(NSPredicate(format: "label BEGINSWITH 'Tagged' OR label == 'Add tag to Library'")).firstMatch
-        XCTAssertTrue(remove.waitForExistence(timeout: 10), "no remove button on the library card")
+        let badge = app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS '12/24'")).firstMatch
+        XCTAssertTrue(badge.waitForExistence(timeout: 30), "no 12/24 badge: the CI Badge title is not in the library")
+        let (remove, tag) = cardButtons(app, of: badge.frame)
+        XCTAssertTrue(remove.exists, "no remove button on the library card")
         XCTAssertTrue(tag.exists, "no tag button on the library card")
-        attachScreenshot(of: app, named: "layout-card")
+        attachScreenshot(of: app, named: "player-layout-card")
+        // The badge itself, if WebKit exposes it (its title attribute); else its text
+        let box = app.webViews.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS[c] '12 of 24'")).firstMatch
+        let badgeFrame = box.exists ? box.frame : badge.frame
         let buttons = [("remove", remove.frame), ("tag", tag.frame)]
-        print("layout check library card: \(buttons)")
+        print("layout check library card: badge text \(badge.frame), badge \(box.exists ? "\(box.frame)" : "not exposed"), \(buttons)")
         for (name, frame) in buttons {
             XCTAssertGreaterThanOrEqual(frame.width, 44, "the \(name) button is narrower than 44 pt")
             XCTAssertGreaterThanOrEqual(frame.height, 44, "the \(name) button is shorter than 44 pt")
+            for (what, other) in [("badge", badgeFrame), ("badge text", badge.frame)] {
+                XCTAssertFalse(frame.insetBy(dx: 0.5, dy: 0.5).intersects(other.insetBy(dx: 0.5, dy: 0.5)),
+                               "the \(what) sits under the \(name) button")
+            }
         }
+        // Not cut off: the badge holds all its text, and the text ends inside the card (whose right edge is the remove box's)
+        XCTAssertTrue(badgeFrame.insetBy(dx: -1, dy: -1).contains(badge.frame), "the badge is narrower than its text")
+        XCTAssertLessThanOrEqual(badge.frame.maxX, remove.frame.maxX - 1, "the badge text runs past the card")
         XCTAssertFalse(buttons[0].1.insetBy(dx: 0.5, dy: 0.5).intersects(buttons[1].1.insetBy(dx: 0.5, dy: 0.5)),
                        "the remove and tag buttons overlap")
         XCTAssertTrue(remove.isHittable && tag.isHittable, "a card button cannot be tapped")
@@ -56,6 +68,7 @@ final class PlayerUITests: XCTestCase {
 
     /// At the narrowest card setting (12 per row) the two buttons shrink to fit: both hit boxes stay inside
     /// their own card, so a tap never lands on a neighbouring card's button, and they still do not overlap.
+    /// A 25 pt card has no room for a readable badge, so it shows none rather than a sliver.
     func testLibraryCardButtonsOnNarrowCards() throws {
         let app = XCUIApplication()
         app.launch()
@@ -67,12 +80,10 @@ final class PlayerUITests: XCTestCase {
         _ = showDownloadedTitle(app)
         // The poster (its alt text is the title) is the card's top part, where the buttons sit
         let poster = app.webViews.images.matching(NSPredicate(format: "label == 'CI Test'")).firstMatch
-        let remove = app.webViews.buttons.matching(NSPredicate(format: "label == 'Remove from Library'")).firstMatch
-        let tag = app.webViews.buttons
-            .matching(NSPredicate(format: "label BEGINSWITH 'Tagged' OR label == 'Add tag to Library'")).firstMatch
         XCTAssertTrue(poster.waitForExistence(timeout: 10), "no poster on the library card")
+        let (remove, tag) = cardButtons(app, of: poster.frame)
         XCTAssertTrue(remove.exists && tag.exists, "no remove or tag button on the library card")
-        attachScreenshot(of: app, named: "layout-card-narrow")
+        attachScreenshot(of: app, named: "player-layout-card-narrow")
         let card = poster.frame.insetBy(dx: -1, dy: -1) // frames are rounded to whole points
         let buttons = [("remove", remove.frame), ("tag", tag.frame)]
         print("layout check narrow library card: poster \(poster.frame), \(buttons)")
@@ -81,6 +92,20 @@ final class PlayerUITests: XCTestCase {
         }
         XCTAssertFalse(buttons[0].1.insetBy(dx: 0.5, dy: 0.5).intersects(buttons[1].1.insetBy(dx: 0.5, dy: 0.5)),
                        "the remove and tag buttons overlap")
+        let badge = app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS '12/24'")).firstMatch
+        XCTAssertFalse(badge.exists, "a badge shows on a 25 pt card: \(badge.exists ? "\(badge.frame)" : "")")
+    }
+
+    /// The remove and tag buttons of the card that holds `frame` (its poster or a badge): of the buttons in that
+    /// row that start at or right of it, the nearest. The other library card's buttons are a card further on.
+    private func cardButtons(_ app: XCUIApplication, of frame: CGRect) -> (remove: XCUIElement, tag: XCUIElement) {
+        func nearest(_ format: String) -> XCUIElement {
+            let query = app.webViews.buttons.matching(NSPredicate(format: format))
+            return query.allElementsBoundByIndex
+                .filter { $0.frame.minX >= frame.minX - 1 && abs($0.frame.minY - frame.minY) < 80 }
+                .min { $0.frame.minX < $1.frame.minX } ?? query.firstMatch
+        }
+        return (nearest("label == 'Remove from Library'"), nearest("label BEGINSWITH 'Tagged' OR label == 'Add tag to Library'"))
     }
 
     /// Saves one setting through the app's backend (the GUI's update-setting route, nativeBridge.js).

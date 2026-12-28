@@ -62,7 +62,11 @@ final class LayoutUITests: XCTestCase {
                                "\(what): the \(name) overlaps the \(other)")
             }
         }
-        // One line each (22 px title, 13 px status, SettingsView.css); a wrapped one is twice as tall
+        // The header (top: 0) starts at the safe area; its back button keeps clear of the header's top edge
+        XCTAssertGreaterThanOrEqual(frames[0].1.minY - safeTop, 6, "\(what): the back button touches the header's top edge")
+        // One line each (26 px title, 13 px status); a wrapped one is twice as tall. A title box under 32 pt
+        // (line-height 1.25) cuts off its descenders, such as the "g" of "Settings".
+        XCTAssertGreaterThanOrEqual(frames[1].1.height, 32, "\(what): the title's descenders are cut off")
         XCTAssertLessThan(frames[1].1.height, 40, "\(what): the title wraps")
         XCTAssertLessThan(frames[2].1.height, 26, "\(what): the save status wraps")
     }

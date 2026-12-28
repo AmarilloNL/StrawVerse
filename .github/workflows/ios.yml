@@ -493,6 +493,21 @@ jobs:
           [ -x "$RUNNER_TEMP/check-mp4" ] || swiftc -swift-version 5 -O capacitor/ios/scripts/check-mp4.swift -o "$RUNNER_TEMP/check-mp4"
           "$RUNNER_TEMP/check-mp4" "$(find "$docs" -type f -name '*.mp4')" 60 video+audio
 
+          # A second library title for the card layout test (PlayerUITests), 12 of its 24 episodes on disk, so its
+          # badge reads "12/24 Eps": empty stand-in files in a folder next to CI Test's, a library row, and the
+          # episode total as a scratch row in the mapping database (an id far above MyAnimeList's)
+          xcrun simctl terminate "$UDID" "$bundle_id" 2> /dev/null || true
+          ci_folder=$(find "$docs" -type d -name 'CI Test' | head -n 1)
+          [ -n "$ci_folder" ] || fail "No CI Test folder in Documents"
+          mkdir -p "$(dirname "$ci_folder")/CI Badge"
+          for i in $(seq 1 12); do : > "$(dirname "$ci_folder")/CI Badge/${i}Ep.mp4"; done
+          db=$(find "$data" -type f -name database.db | head -n 1)
+          [ -n "$db" ] && [ -f "$(dirname "$db")/mapping.db" ] || fail "No database.db and mapping.db in the app's data"
+          sqlite3 "$db" "INSERT OR REPLACE INTO Anime (id, folder_name, title, provider, MalID) VALUES ('ci-badge', 'CI Badge', 'CI Badge', 'citest', '990000001');" \
+            && sqlite3 "$(dirname "$db")/mapping.db" "INSERT OR REPLACE INTO anime (uid, malid, title, episodes) VALUES ('ci-badge', 990000001, 'CI Badge', 24);" \
+            || fail "Could not add the CI Badge title"
+          echo "CI Badge: $(ls "$(dirname "$ci_folder")/CI Badge" | wc -l | tr -d ' ') episode files"
+
       # The native player on the episode the download step left in Documents: it appears, plays,
       # closes, and resumes. Then a streamed episode of the same local HLS (the CI extension): Skip
       # Intro, the side-loaded subtitle, and an episode with no working server. The runner then reads
