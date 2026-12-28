@@ -1,8 +1,11 @@
 # CI only: a stand-in for a Cloudflare check page, never Cloudflare itself. ios.yml serves it on
 # 127.0.0.1 for AppUITests/VerificationUITests.swift. Logs nothing.
-# /             a check page whose button sets an HttpOnly cf_clearance, as a passed check does
-# /protected    403 with a challenge page unless the request carries a cf_clearance this page set,
-#               and the user agent that passed the check
+# /             without a cf_clearance this page set (for the user agent that passed): 403 + cf-mitigated, a check
+#               page whose button sets an HttpOnly cf_clearance, as a passed check does, and whose script asks for
+#               /challenge-ran; with it: the site's homepage, whose script asks for /page-script-ran
+# /protected    403 with a challenge page unless the request carries a cf_clearance this page set, the user agent
+#               that passed the check, and the homepage's script ran since that cookie was set (Cloudflare wants
+#               its page scripts to have run)
 # /always-403   the challenge page, whatever the request carries
 # The challenge page passes itself once loaded (its own script posts the form), as a non-interactive
 # check does; the app only shows it. POST /reset forgets every cf_clearance this page set, and the count below.
@@ -10,7 +13,7 @@
 # /bytes?status=N  bytes 0-255 with status N and a cf-mitigated header
 # /cookies         the Cookie header it got, as the body; sets browser_set=1
 # /slow?ms=N       answers after N ms
-# /stats           {"root": how often / was asked for}
+# /stats           {"root", "challenge_ran", "page_script_ran": how often each was asked for}
 import http.cookies
 import http.server
 import json
@@ -21,16 +24,19 @@ import time
 import urllib.parse
 
 PAGE = b"""<!doctype html><meta name="viewport" content="width=device-width">
-<title>Check</title><form method="post" action="/pass"><button type="submit">Pass the check</button></form>"""
+<title>Check</title><form method="post" action="/pass"><button type="submit">Pass the check</button></form>
+<script src="/challenge-ran"></script>"""
+HOME = b"""<!doctype html><meta name="viewport" content="width=device-width"><title>Home</title><p>Home</p>
+<script src="/page-script-ran"></script>"""
 PASSED = b"""<!doctype html><meta name="viewport" content="width=device-width"><title>Passed</title><p>Passed</p>"""
 CHALLENGE = b"""<!doctype html><meta name="viewport" content="width=device-width">
 <title>Just a moment...</title><p>Checking your browser</p><form method="post" action="/pass"></form>
 <script>setTimeout(function () { document.forms[0].submit(); }, 1000);</script>"""
 PROTECTED = b"Protected content"
 
-# cf_clearance value -> the user agent that passed the check
+# cf_clearance value -> {"agent": the user agent that passed the check, "scripts": the homepage's script ran since}
 issued = {}
-root_hits = 0
+hits = {"root": 0, "challenge_ran": 0, "page_script_ran": 0}
 lock = threading.Lock()
 
 
@@ -49,8 +55,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def challenge(self):
         self.answer(CHALLENGE, 403, headers=[("cf-mitigated", "challenge")])
 
+    def clearance(self):
+        """The issued entry of the request's cf_clearance, if it is this page's and for this user agent"""
+        jar = http.cookies.SimpleCookie()
+        try:
+            jar.load(self.headers.get("Cookie", ""))
+        except http.cookies.CookieError:
+            pass
+        token = jar["cf_clearance"].value if "cf_clearance" in jar else None
+        entry = issued.get(token)
+        return entry if entry and entry["agent"] == self.headers.get("User-Agent", "") else None
+
     def do_GET(self):
-        global root_hits
         url = urllib.parse.urlsplit(self.path)
         query = dict(urllib.parse.parse_qsl(url.query))
         if url.path == "/bytes":
@@ -64,33 +80,39 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(b"slow", content_type="text/plain")
         if url.path == "/stats":
             with lock:
-                return self.answer(json.dumps({"root": root_hits}).encode(), content_type="application/json")
+                return self.answer(json.dumps(hits).encode(), content_type="application/json")
+        if url.path in ("/challenge-ran", "/page-script-ran"):
+            with lock:
+                hits[url.path[1:].replace("-", "_")] += 1
+                entry = self.clearance()
+                if entry and url.path == "/page-script-ran":
+                    entry["scripts"] = True
+            return self.answer(b"", content_type="text/javascript")
         if url.path == "/always-403":
             return self.challenge()
         if url.path == "/protected":
-            jar = http.cookies.SimpleCookie()
-            try:
-                jar.load(self.headers.get("Cookie", ""))
-            except http.cookies.CookieError:
-                pass
-            token = jar["cf_clearance"].value if "cf_clearance" in jar else None
-            if token in issued and issued[token] == self.headers.get("User-Agent", ""):
-                return self.answer(PROTECTED)
-            return self.challenge()
-        if url.path == "/":
             with lock:
-                root_hits += 1
-        self.answer(PAGE)
+                entry = self.clearance()
+                passed = bool(entry and entry["scripts"])
+            return self.answer(PROTECTED) if passed else self.challenge()
+        with lock:
+            if url.path == "/":
+                hits["root"] += 1
+            entry = self.clearance()
+        if entry:
+            return self.answer(HOME)
+        self.answer(PAGE, 403, headers=[("cf-mitigated", "challenge")])
 
     def do_POST(self):
-        global root_hits
         if self.path == "/reset":
-            issued.clear()
             with lock:
-                root_hits = 0
+                issued.clear()
+                for name in hits:
+                    hits[name] = 0
             return self.answer(b"", 204)
         token = secrets.token_hex(16)
-        issued[token] = self.headers.get("User-Agent", "")
+        with lock:
+            issued[token] = {"agent": self.headers.get("User-Agent", ""), "scripts": False}
         self.answer(PASSED, cookies=[
             f"cf_clearance={token}; Path=/; HttpOnly",
             f"__cf_bm={secrets.token_hex(8)}; Path=/; HttpOnly",

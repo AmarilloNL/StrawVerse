@@ -588,7 +588,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO "$select" -retry-tests-on-failure -test-iterations 3 \
             test-without-building > "$GITHUB_WORKSPACE/logs/xcodebuild-verificationtest.log" 2>&1 \
             && status=0 || status=$?
-          grep -E "Test Case|Executed|error:|\*\* TEST|check passed|check after Close|after the check|always-403|requests to /" "$GITHUB_WORKSPACE/logs/xcodebuild-verificationtest.log" \
+          grep -E "Test Case|Executed|error:|\*\* TEST|check passed|check after Close|after the check|always-403|requests since the reset" "$GITHUB_WORKSPACE/logs/xcodebuild-verificationtest.log" \
             || tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-verificationtest.log"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/VerificationUITests.xcresult" --output-path "$RUNNER_TEMP/verification-attachments" \
             && python3 -c '
@@ -609,8 +609,11 @@ jobs:
           [ "$status" = 0 ] || exit $status
           grep -q 'cf route: other site native, clearance sent: true' "$RUNNER_TEMP/cf-diagnostics.txt" \
             || { echo "::error::app.log has no route line for the request sent with the check's cookie"; exit 1; }
-          # A Debug build's hidden browser page tries one navigation to the site once loaded; it must be cancelled
-          grep -q 'hidden page cancelled a navigation' "$RUNNER_TEMP/cf-app-log.txt" \
+          # The hidden browser page loaded the homepage, and a Debug build's tries one navigation to another origin once
+          # loaded; it must be cancelled
+          grep -q 'hidden page: loaded' "$RUNNER_TEMP/cf-app-log.txt" \
+            || { echo "::error::the hidden browser page did not load the homepage"; exit 1; }
+          grep -q 'hidden page: navigation cancelled' "$RUNNER_TEMP/cf-app-log.txt" \
             || { echo "::error::the hidden browser page did not cancel its navigation"; exit 1; }
           # After the check the page's own content comes from the hidden browser page (BrowserFetch)
           grep -qE 'cf answer: other site 200, .*clearance sent: true, clearance from sheet: true, via: browser' "$RUNNER_TEMP/cf-diagnostics.txt" \
