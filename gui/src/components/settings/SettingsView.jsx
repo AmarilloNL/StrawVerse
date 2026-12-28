@@ -23,7 +23,7 @@ import {
 } from "lucide-react";
 import { swalSuccess, swalError, swalConfirm } from "../../utils/swal";
 import AppIconRows from "./AppIconRows";
-import { isMobileApp } from "../../utils/nativeBridge";
+import { isIOSApp, isMobileApp } from "../../utils/nativeBridge";
 import {
   apiPost,
   applyThemeVars,
@@ -2251,7 +2251,7 @@ export default function SettingsView({
               {/* General Settings */}
               <div className="settings-section glass-panel">
                 <h2 className="settings-section-title">General Settings</h2>
-                {isMobileApp() && (
+                {isMobileApp() && !isIOSApp() && (
                   <SettingsRow
                     label="Download Notifications"
                     desc="Show active download progress notification in the Android status bar."
@@ -2967,45 +2967,49 @@ export default function SettingsView({
                   label="Anime Download Location"
                   desc="Where new anime episodes are saved. Takes effect for new downloads. Custom paths download anime files directly inside without creating an extra Anime subfolder."
                 >
-                  <div className="download-location-picker">
-                    <input
-                      type="text"
-                      className="settings-text-input download-location-path"
-                      value={animeDownloadLocation}
-                      placeholder={
-                        isMobileApp()
-                          ? "Default (/StrawVerse/Anime)"
-                          : "Default (Downloads/Anime)"
-                      }
-                      readOnly
-                      title={
-                        animeDownloadLocation ||
-                        (isMobileApp()
-                          ? "Default (/StrawVerse/Anime)"
-                          : "Default (Downloads/Anime)")
-                      }
-                    />
-                    <button
-                      type="button"
-                      className="settings-market-btn download-location-btn"
-                      onClick={() => handleBrowseLocation("Anime")}
-                      disabled={browsingFolder}
-                    >
-                      <FolderOpen size={14} />
-                      {browsingFolder ? "Browsing..." : "Browse"}
-                    </button>
-                    {animeDownloadLocation && (
+                  {isIOSApp() ? (
+                    <span className="settings-row-hint">Files › StrawVerse</span>
+                  ) : (
+                    <div className="download-location-picker">
+                      <input
+                        type="text"
+                        className="settings-text-input download-location-path"
+                        value={animeDownloadLocation}
+                        placeholder={
+                          isMobileApp()
+                            ? "Default (/StrawVerse/Anime)"
+                            : "Default (Downloads/Anime)"
+                        }
+                        readOnly
+                        title={
+                          animeDownloadLocation ||
+                          (isMobileApp()
+                            ? "Default (/StrawVerse/Anime)"
+                            : "Default (Downloads/Anime)")
+                        }
+                      />
                       <button
                         type="button"
-                        className="theme-reset-btn"
-                        onClick={() => setAnimeDownloadLocation("")}
-                        title="Reset to default Anime Downloads folder"
-                        aria-label="Reset Anime download location"
+                        className="settings-market-btn download-location-btn"
+                        onClick={() => handleBrowseLocation("Anime")}
+                        disabled={browsingFolder}
                       >
-                        <RotateCcw size={16} />
+                        <FolderOpen size={14} />
+                        {browsingFolder ? "Browsing..." : "Browse"}
                       </button>
-                    )}
-                  </div>
+                      {animeDownloadLocation && (
+                        <button
+                          type="button"
+                          className="theme-reset-btn"
+                          onClick={() => setAnimeDownloadLocation("")}
+                          title="Reset to default Anime Downloads folder"
+                          aria-label="Reset Anime download location"
+                        >
+                          <RotateCcw size={16} />
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </SettingsRow>
 
                 <SettingsRow
@@ -3209,45 +3213,49 @@ export default function SettingsView({
                   label="Manga Download Location"
                   desc="Where new manga chapters are saved (.cbz archives). Takes effect for new downloads. Custom paths download manga files directly inside without creating an extra Manga subfolder."
                 >
-                  <div className="download-location-picker">
-                    <input
-                      type="text"
-                      className="settings-text-input download-location-path"
-                      value={mangaDownloadLocation}
-                      placeholder={
-                        isMobileApp()
-                          ? "Default (/StrawVerse/Manga)"
-                          : "Default (Downloads/Manga)"
-                      }
-                      readOnly
-                      title={
-                        mangaDownloadLocation ||
-                        (isMobileApp()
-                          ? "Default (/StrawVerse/Manga)"
-                          : "Default (Downloads/Manga)")
-                      }
-                    />
-                    <button
-                      type="button"
-                      className="settings-market-btn download-location-btn"
-                      onClick={() => handleBrowseLocation("Manga")}
-                      disabled={browsingFolder}
-                    >
-                      <FolderOpen size={14} />
-                      {browsingFolder ? "Browsing..." : "Browse"}
-                    </button>
-                    {mangaDownloadLocation && (
+                  {isIOSApp() ? (
+                    <span className="settings-row-hint">Files › StrawVerse</span>
+                  ) : (
+                    <div className="download-location-picker">
+                      <input
+                        type="text"
+                        className="settings-text-input download-location-path"
+                        value={mangaDownloadLocation}
+                        placeholder={
+                          isMobileApp()
+                            ? "Default (/StrawVerse/Manga)"
+                            : "Default (Downloads/Manga)"
+                        }
+                        readOnly
+                        title={
+                          mangaDownloadLocation ||
+                          (isMobileApp()
+                            ? "Default (/StrawVerse/Manga)"
+                            : "Default (Downloads/Manga)")
+                        }
+                      />
                       <button
                         type="button"
-                        className="theme-reset-btn"
-                        onClick={() => setMangaDownloadLocation("")}
-                        title="Reset to default Manga Downloads folder"
-                        aria-label="Reset Manga download location"
+                        className="settings-market-btn download-location-btn"
+                        onClick={() => handleBrowseLocation("Manga")}
+                        disabled={browsingFolder}
                       >
-                        <RotateCcw size={16} />
+                        <FolderOpen size={14} />
+                        {browsingFolder ? "Browsing..." : "Browse"}
                       </button>
-                    )}
-                  </div>
+                      {mangaDownloadLocation && (
+                        <button
+                          type="button"
+                          className="theme-reset-btn"
+                          onClick={() => setMangaDownloadLocation("")}
+                          title="Reset to default Manga Downloads folder"
+                          aria-label="Reset Manga download location"
+                        >
+                          <RotateCcw size={16} />
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </SettingsRow>
 
                 <SettingsRow
@@ -3321,45 +3329,49 @@ export default function SettingsView({
                   label="Movies & Series Download Location"
                   desc="Where downloaded movies and series are saved. Custom paths download video files directly inside without creating an extra MoviesSeries subfolder."
                 >
-                  <div className="download-location-picker">
-                    <input
-                      type="text"
-                      className="settings-text-input download-location-path"
-                      value={moviesDownloadLocation}
-                      placeholder={
-                        isMobileApp()
-                          ? "Default (/StrawVerse/MoviesSeries)"
-                          : "Default (Downloads/MoviesSeries)"
-                      }
-                      readOnly
-                      title={
-                        moviesDownloadLocation ||
-                        (isMobileApp()
-                          ? "Default (/StrawVerse/MoviesSeries)"
-                          : "Default (Downloads/MoviesSeries)")
-                      }
-                    />
-                    <button
-                      type="button"
-                      className="settings-market-btn download-location-btn"
-                      onClick={() => handleBrowseLocation("Movies")}
-                      disabled={browsingFolder}
-                    >
-                      <FolderOpen size={14} />
-                      {browsingFolder ? "Browsing..." : "Browse"}
-                    </button>
-                    {moviesDownloadLocation && (
+                  {isIOSApp() ? (
+                    <span className="settings-row-hint">Files › StrawVerse</span>
+                  ) : (
+                    <div className="download-location-picker">
+                      <input
+                        type="text"
+                        className="settings-text-input download-location-path"
+                        value={moviesDownloadLocation}
+                        placeholder={
+                          isMobileApp()
+                            ? "Default (/StrawVerse/MoviesSeries)"
+                            : "Default (Downloads/MoviesSeries)"
+                        }
+                        readOnly
+                        title={
+                          moviesDownloadLocation ||
+                          (isMobileApp()
+                            ? "Default (/StrawVerse/MoviesSeries)"
+                            : "Default (Downloads/MoviesSeries)")
+                        }
+                      />
                       <button
                         type="button"
-                        className="theme-reset-btn"
-                        onClick={() => setMoviesDownloadLocation("")}
-                        title="Reset to default Movies & Series Downloads folder"
-                        aria-label="Reset Movies & Series download location"
+                        className="settings-market-btn download-location-btn"
+                        onClick={() => handleBrowseLocation("Movies")}
+                        disabled={browsingFolder}
                       >
-                        <RotateCcw size={16} />
+                        <FolderOpen size={14} />
+                        {browsingFolder ? "Browsing..." : "Browse"}
                       </button>
-                    )}
-                  </div>
+                      {moviesDownloadLocation && (
+                        <button
+                          type="button"
+                          className="theme-reset-btn"
+                          onClick={() => setMoviesDownloadLocation("")}
+                          title="Reset to default Movies & Series Downloads folder"
+                          aria-label="Reset Movies & Series download location"
+                        >
+                          <RotateCcw size={16} />
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </SettingsRow>
 
                 <SettingsRow
@@ -3914,8 +3926,9 @@ export default function SettingsView({
                 </div>
               </div>
 
-              {/* Video Engine & FFmpeg */}
+              {/* Video Engine & FFmpeg: iOS has no FFmpeg (the JS remuxer writes MP4) and no Cast */}
               {(() => {
+                if (isIOSApp()) return null;
                 const isAndroidFfmpeg =
                   isMobileApp() || ffmpegDiagnostics?.platform === "android";
                 const detectedEncoders = new Set(

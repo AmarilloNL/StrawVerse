@@ -18,6 +18,7 @@ public class CapacitorNodeJSPlugin: CAPPlugin, CAPBridgedPlugin {
     private var lastBootError: String?
     /// Answers the backend's `db-*` events (backend/utils/db.js) on SQLite in the data folder.
     private var database: DatabaseBridge?
+    private let backgroundTime = DownloadBackgroundTime()
 
     override public func load() {
         guard let script = Bundle.main.path(forResource: "main.bundle", ofType: "js", inDirectory: "public/nodejs") else {
@@ -57,6 +58,7 @@ public class CapacitorNodeJSPlugin: CAPPlugin, CAPBridgedPlugin {
         // iOS may reclaim the listener of a suspended app; the Bridge also restarts it when it fails.
         _ = NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification,
                                                    object: nil, queue: nil) { _ in Bridge.shared.restartIfNeeded() }
+        backgroundTime.observe()
         var env = [
             "STRAWVERSE_DATA_DIR": dataDir.path,
             "STRAWVERSE_PUBLIC_ROOT": documents.path,
@@ -95,6 +97,65 @@ public class CapacitorNodeJSPlugin: CAPPlugin, CAPBridgedPlugin {
             }
             notifyListeners(event, data: ["args": [payload]], retainUntilConsumed: true)
         }
+    }
+}
+
+/// Background time for a download that runs when the app leaves the screen, so it can get further or finish
+/// before iOS suspends the app (iOS grants about 30 s). It ends when the download stops (checked every 5 s), when
+/// the app comes back, or when the time runs out. Logs "bg-task begin" / "bg-task end" only. Main thread only.
+final class DownloadBackgroundTime {
+    private var task = UIBackgroundTaskIdentifier.invalid
+    private var poll: Timer?
+    private var inBackground = false
+
+    func observe() {
+        let center = NotificationCenter.default
+        _ = center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil,
+                               queue: .main) { [weak self] _ in
+            self?.inBackground = true
+            Task { @MainActor in
+                // Checked again after the answer: the app may have come back meanwhile
+                if await DownloadBackgroundTime.downloading(), let self, self.inBackground { self.begin() }
+            }
+        }
+        _ = center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil,
+                               queue: .main) { [weak self] _ in
+            self?.inBackground = false
+            self?.end()
+        }
+    }
+
+    private func begin() {
+        guard task == .invalid else { return }
+        task = UIApplication.shared.beginBackgroundTask(withName: "download") { [weak self] in self?.end() }
+        guard task != .invalid else { return }
+        NSLog("bg-task begin")
+        poll = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                if !(await DownloadBackgroundTime.downloading()) { self?.end() }
+            }
+        }
+    }
+
+    /// Safe to call any number of times.
+    private func end() {
+        poll?.invalidate()
+        poll = nil
+        guard task != .invalid else { return }
+        let ending = task
+        task = .invalid
+        UIApplication.shared.endBackgroundTask(ending)
+        NSLog("bg-task end")
+    }
+
+    /// The backend's download progress (what Android's notification shows) has an episode and the queue runs.
+    /// No answer counts as no download, so the task still ends.
+    private static func downloading() async -> Bool {
+        guard let progress = try? await BackendClient.get(path: "/api/internal/download-progress", query: [:]) else {
+            return false
+        }
+        let epid = progress["epid"]
+        return epid != nil && !(epid is NSNull) && progress["isPaused"] as? Bool != true
     }
 }
 

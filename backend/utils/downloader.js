@@ -1769,6 +1769,9 @@ class downloader {
   }
 
   async DownloadStart() {
+    // iOS: the start-up sweep keeps this episode's staging while it is queued (backend/utils/ios/staleSweep.js)
+    if (process.platform === "ios")
+      global.__iosStagingOwners?.own(this.EpID, path.join(this.directory, path.parse(this.mp4).name));
     try {
       if (this.isDirectVideo) {
         const targetFile = this.mp4;

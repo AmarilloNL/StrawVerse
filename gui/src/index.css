@@ -95,6 +95,17 @@ html.ios .app-layout {
   padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
 }
 
+/* iOS: toasts start under the status bar, not over it */
+html.ios .toast-container {
+  top: calc(24px + env(safe-area-inset-top, 0px));
+}
+
+/* iOS: the app is sideloaded, so Settings has no update to check for or download */
+html.ios .settings-update-action,
+html.ios .update-progress-container {
+  display: none;
+}
+
 /* iOS: on a phone the catalog header stacks the title and search rows, which the fixed 60px titlebar (design-system.css) cannot hold */
 @media (max-width: 768px) {
   html.ios .catalog-sticky-top {

@@ -412,3 +412,6 @@ if (typeof window !== "undefined" && !window.sharedStateAPI) {
 
 export const isMobileApp = () =>
   typeof window !== "undefined" && window.__STRAWVERSE_MOBILE__ === true;
+
+export const isIOSApp = () =>
+  typeof window !== "undefined" && window.Capacitor?.getPlatform?.() === "ios";

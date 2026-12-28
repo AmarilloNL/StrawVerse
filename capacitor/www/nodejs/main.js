@@ -1832,9 +1832,27 @@ async function boot() {
     MangaBakaLoadSession().catch(() => {});
   } catch (_) {}
 
+  if (isIOS && getDataPath) {
+    const { createStagingOwners } = require("../../../backend/utils/ios/staleSweep");
+    global.__iosStagingOwners = createStagingOwners(
+      path.join(getDataPath(), "staging-owners.json"),
+    );
+  }
   try {
-    const { loadQueue } = require("../../../backend/utils/queue");
+    const { loadQueue, getQueue } = require("../../../backend/utils/queue");
     await loadQueue();
+    // iOS: staging files an app kill left in Documents; queued episodes keep theirs
+    if (global.__iosStagingOwners) {
+      const { sweepStaleStaging } = require("../../../backend/utils/ios/staleSweep");
+      const { getDownloadsFolder } = require("../../../backend/utils/DirectoryMaker");
+      const queued = (await getQueue()).map((item) => item.epid);
+      sweepStaleStaging(
+        getDownloadsFolder(),
+        global.__iosStagingOwners.ownedPaths(queued),
+      )
+        .then(({ removed }) => console.log(`[ios] stale sweep: ${removed} removed`))
+        .catch((e) => console.log(`[ios] stale sweep failed: ${e.code || "error"}`));
+    }
   } catch (queueErr) {
     logger.error(
       "[android] Failed to load download queue: " + queueErr.message,

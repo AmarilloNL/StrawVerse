@@ -572,7 +572,9 @@ async function getFfmpegDiagnostics({
   } catch (_) {}
 
   const preferred = settings.castHwEncoder || "auto";
-  const downloadContainer = settings.downloadContainer === "mkv" ? "mkv" : "mp4";
+  // iOS remuxes with the JS remuxer, which only writes MP4 (downloader.js)
+  const downloadContainer =
+    process.platform !== "ios" && settings.downloadContainer === "mkv" ? "mkv" : "mp4";
   const remuxConcurrency = isAndroidRuntime()
     ? 1
     : Math.min(Math.max(parseInt(settings.remuxConcurrency, 10) || 1, 1), 2);
