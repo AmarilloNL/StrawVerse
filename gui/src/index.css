@@ -122,12 +122,21 @@ html.ios .app-layout {
     border-top-left-radius: 0;
     border-top-right-radius: 0;
     background: linear-gradient(var(--lq-tint), var(--lq-tint)), var(--bg-primary);
+    /* The two rows below need more than design-system.css's fixed 60px */
+    height: auto !important;
+    max-height: none !important;
+    padding: 10px 16px !important;
   }
 
-  /* Back button, title and save status wrap onto two rows (34 + 4 + 18 pt, inside the 60px header of design-system.css) */
+  /* Back button, title and save status wrap onto two rows (34 + 4 + 18 pt) */
   html.ios .settings-header {
     flex-wrap: wrap;
     gap: 4px 10px;
+  }
+
+  /* design-system.css's line-height 1 with overflow hidden cuts off the title's descenders */
+  html.ios .settings-header .settings-title {
+    line-height: 1.3 !important;
   }
 
   html.ios .settings-header > .u-style-66 {
@@ -178,9 +187,28 @@ html.ios .card-top-actions .card-tag-btn.is-tagged {
   box-shadow: inset 0 0 0 1px rgba(167, 139, 250, 0.6);
 }
 
-/* Badges stop before the left circle */
+/* Badges sit under the tap boxes, as wide as the poster; a badge too long for its card ends in an ellipsis
+   (as a block, so text-overflow applies) */
 html.ios .card-badges-container {
-  max-width: calc(100% - var(--corner-offset, 4px) - min(44px, 50cqw - 1px) - var(--card-btn-size, 24px) - 6px);
+  top: calc(min(44px, 70cqw) + 2px);
+  max-width: calc(100% - var(--corner-offset, 4px) * 2);
+}
+
+html.ios .card-badges-container .indicator-badge {
+  display: block;
+}
+
+html.ios .card-badges-container .indicator-badge svg {
+  display: inline-block;
+  vertical-align: middle;
+  margin-right: calc(clamp(2px, 1cqw, 4px) * 2);
+}
+
+/* Cards of 60pt and less (5 or more per row) have no room for a readable badge */
+@container media-card (max-width: 60px) {
+  html.ios .card-badges-container {
+    display: none;
+  }
 }
 
 .app-layout {
