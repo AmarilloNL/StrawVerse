@@ -221,7 +221,7 @@ final class BrowserFetch {
     """
 
     /// One origin's hidden view: our empty page, and every other navigation cancelled
-    private final class Page: NSObject, WKNavigationDelegate {
+    fileprivate final class Page: NSObject, WKNavigationDelegate {
         let view: WKWebView
         var running = 0
         var idle: Task<Void, Never>?
