@@ -266,7 +266,9 @@ final class NativeRequests {
         let referer = request.value(forHTTPHeaderField: "Referer").flatMap { URL(string: $0) }
             .flatMap { ["http", "https"].contains($0.scheme?.lowercased() ?? "") ? $0 : nil }
         let body = method != "GET" && method != "HEAD" ? Self.body(options["body"]) : nil
-        if let browser, await hasClearance(url) {
+        // A script can't send another site's Referer (Kwik's AnimePahe one): those stay on URLSession
+        let ownReferer = referer.map { BrowserFetch.origin($0) == BrowserFetch.origin(url) } ?? true
+        if let browser, ownReferer, await hasClearance(url) {
             do {
                 let answer = try await browser.fetch(url, method: method, headers: texts, body: body, userAgent: agent,
                                                      referer: referer)

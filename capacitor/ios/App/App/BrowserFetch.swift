@@ -4,7 +4,8 @@ import WebKit
 /// The backend's requests to a host whose Cloudflare check passed in the sheet, sent by the browser engine that
 /// passed it (NativeRequests): Cloudflare accepts that check's cf_clearance only from WebKit, not from URLSession.
 /// One hidden WKWebView per origin, on the sheet's cookie store, holds nothing but an empty page of our own
-/// (loadHTMLString: no request to the site) and runs only our own fetch script. The site's pages are never
+/// (loadHTMLString: no request to the site) and runs only our own fetch script. A request with another site's
+/// Referer stays on URLSession (NativeRequests): a script can only send its own origin's. The site's pages are never
 /// loaded, shown, clicked, scripted or submitted: every navigation but our own empty page is cancelled, and a
 /// challenge answer comes back as it is, for the sheet to show to the user.
 final class BrowserFetch {
@@ -130,8 +131,12 @@ final class BrowserFetch {
             configuration.websiteDataStore = .default()
             let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: configuration)
             view.customUserAgent = userAgent
+            // In the app's window, so WebKit doesn't throttle it as a page out of sight, yet never visible,
+            // tappable or read out
+            view.alpha = 0.01
             view.isUserInteractionEnabled = false
             view.accessibilityElementsHidden = true
+            Self.keyWindow()?.addSubview(view)
             page = Page(view: view, origin: origin, owner: self)
             pages[key] = page
             page.start()
@@ -159,6 +164,13 @@ final class BrowserFetch {
         pages[origin.absoluteString] = nil
         page.view.stopLoading()
         page.view.navigationDelegate = nil
+        page.view.removeFromSuperview()
+    }
+
+    /// The app's key window; none in a test bundle without an app, where `UIApplication.shared` is nil
+    @MainActor private static func keyWindow() -> UIWindow? {
+        guard let app = (UIApplication.self as AnyObject).value(forKey: "sharedApplication") as? UIApplication else { return nil }
+        return app.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).first { $0.isKeyWindow }
     }
 
     @MainActor fileprivate func counted(allowed: Bool) {
