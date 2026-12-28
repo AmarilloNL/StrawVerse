@@ -120,6 +120,16 @@ jobs:
             || { tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild.log"; exit 1; }
           tail -n 5 "$GITHUB_WORKSPACE/logs/xcodebuild.log"
 
+      # challenges.cloudflare.com goes to the runner's own test page, never to Cloudflare: the hidden browser page must
+      # block it (BrowserFetch's rule list), and cf-test-page.py counts any request for it that gets through.
+      - name: Point challenges.cloudflare.com at the runner
+        run: |
+          echo "127.0.0.1 challenges.cloudflare.com" | sudo tee -a /etc/hosts > /dev/null
+          sudo dscacheutil -flushcache
+          sudo killall -HUP mDNSResponder || true
+          python3 -c 'import socket, sys; a = socket.gethostbyname("challenges.cloudflare.com"); print("challenges.cloudflare.com ->", a); sys.exit(0 if a == "127.0.0.1" else 1)' \
+            || { echo "::error::challenges.cloudflare.com does not point at 127.0.0.1"; exit 1; }
+
       # AppTests is a standalone bundle (no host app): Bridge.swift is compiled into it. BrowserFetchTests use the
       # stand-in check page (capacitor/ios/scripts/cf-test-page.py) on 127.0.0.1, never a real site.
       - name: Unit tests (AppTests)
@@ -135,6 +145,8 @@ jobs:
             CODE_SIGNING_ALLOWED=NO "$select" -retry-tests-on-failure -test-iterations 2 test > "$GITHUB_WORKSPACE/logs/xcodebuild-test.log" 2>&1 \
             && status=0 || status=$?
           grep -E "Test Case|Executed|error:|\*\* TEST|WebKit warm-up" "$GITHUB_WORKSPACE/logs/xcodebuild-test.log" || tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-test.log"
+          grep -q "WebKit warm-up: not loaded" "$GITHUB_WORKSPACE/logs/xcodebuild-test.log" \
+            && echo "::warning::BrowserFetchTests skipped: WebKit did not load in the test bundle without an app"
           exit $status
 
       - name: Files app keys in the built app
@@ -645,7 +657,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO "$select" -retry-tests-on-failure -test-iterations 3 \
             test-without-building > "$GITHUB_WORKSPACE/logs/xcodebuild-verificationtest.log" 2>&1 \
             && status=0 || status=$?
-          grep -E "Test Case|Executed|error:|\*\* TEST|check passed|check after Close|after the check|always-403|requests since the reset" "$GITHUB_WORKSPACE/logs/xcodebuild-verificationtest.log" \
+          grep -E "Test Case|Executed|error:|\*\* TEST|check passed|check after Close|after the check|always-403|requests since the reset|slow after the check|stale clearance" "$GITHUB_WORKSPACE/logs/xcodebuild-verificationtest.log" \
             || tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-verificationtest.log"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/VerificationUITests.xcresult" --output-path "$RUNNER_TEMP/verification-attachments" \
             && python3 -c '
@@ -656,7 +668,7 @@ jobs:
                   if a["suggestedHumanReadableName"].startswith("verification-"):
                       shutil.copy(src + "/" + a["exportedFileName"], dst + "/xcuitest-" + re.sub(r"[\":<>|*?\r\n]", "_", a["suggestedHumanReadableName"]))
           ' "$RUNNER_TEMP/verification-attachments" "$GITHUB_WORKSPACE/screenshots" || true
-          xcrun simctl spawn "$UDID" log show --last 15m --style compact \
+          xcrun simctl spawn "$UDID" log show --last 40m --style compact \
             --predicate 'process == "App" AND eventMessage CONTAINS "[cf]"' | grep -o '\[cf\].*' | tee "$RUNNER_TEMP/cf-app-log.txt" || true
           # The backend's Cloudflare diagnostics in app.log (labels, routes, statuses, booleans): the requests sent with
           # the check's cookie went through the app, which reports its protocol and that the cookie was the sheet's
@@ -670,6 +682,11 @@ jobs:
           # loaded; it must be cancelled
           grep -q 'hidden page: loaded' "$RUNNER_TEMP/cf-app-log.txt" \
             || { echo "::error::the hidden browser page did not load the homepage"; exit 1; }
+          # A stale cf_clearance: the homepage's challenge was stopped before it ran; a slow request was ended in the app
+          grep -q 'hidden page: challenge stopped' "$RUNNER_TEMP/cf-app-log.txt" \
+            || { echo "::error::the hidden browser page did not stop the homepage challenge"; exit 1; }
+          grep -q 'browser request ended: cancelled' "$RUNNER_TEMP/cf-app-log.txt" \
+            || { echo "::error::the app did not end the cancelled browser request"; exit 1; }
           grep -q 'hidden page: navigation cancelled' "$RUNNER_TEMP/cf-app-log.txt" \
             || { echo "::error::the hidden browser page did not cancel its navigation"; exit 1; }
           # After the check the page's own content comes from the hidden browser page (BrowserFetch)

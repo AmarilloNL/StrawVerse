@@ -445,6 +445,7 @@ final class BrowserFetchTests: XCTestCase {
         XCTAssertEqual(hits["root"], 1, "the hidden page did not load the homepage once")
         XCTAssertGreaterThanOrEqual(hits["page_script_ran"] ?? 0, 1, "the homepage's script did not run")
         XCTAssertEqual(hits["challenge_ran"], 0)
+        XCTAssertEqual(hits["turnstile"], 0, "the homepage's Turnstile script was not blocked")
     }
 
     // An endpoint that wants the homepage's scripts to have run (as Cloudflare does) answers the hidden page; the page
@@ -522,13 +523,26 @@ final class BrowserFetchTests: XCTestCase {
         XCTAssertEqual(hits["root"], 1, "a navigation reached the site")
     }
 
+    // The timeout bounds the whole request, the homepage load included, from the app: it ends while the homepage still
+    // loads (no script of ours has run), and while our fetch script still waits for the site
     func testBrowserRequestTimesOut() async throws {
-        let requests = NativeRequests(cookies: .webView, userAgent: { "UA" }, browser: BrowserFetch(timeout: 1))
-        // The homepage loads first, on its own timeout
-        _ = try await requests.send(id: "0", ["url": page + "/bytes", "headers": ["User-Agent": "Test UA"]])
-        let started = Date()
+        try await post("/slow-root?ms=6000")
+        var requests = NativeRequests(cookies: .webView, userAgent: { "UA" }, browser: BrowserFetch(timeout: 1))
+        var started = Date()
         do {
-            _ = try await requests.send(id: "1", ["url": page + "/slow?ms=6000", "headers": ["User-Agent": "Test UA"]])
+            _ = try await requests.send(id: "0", ["url": page + "/bytes", "headers": ["User-Agent": "Test UA"]])
+            XCTFail("a request answered before its homepage loaded")
+        } catch {
+            XCTAssertEqual(NativeRequests.message(error), "Native request timeout")
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 3, "the timeout waited for the homepage")
+        try await post("/slow-root?ms=0")
+
+        requests = NativeRequests(cookies: .webView, userAgent: { "UA" }, browser: BrowserFetch(timeout: 3))
+        _ = try await requests.send(id: "1", ["url": page + "/bytes", "headers": ["User-Agent": "Test UA"]])
+        started = Date()
+        do {
+            _ = try await requests.send(id: "2", ["url": page + "/slow?ms=8000", "headers": ["User-Agent": "Test UA"]])
             XCTFail("a timed-out request answered")
         } catch {
             XCTAssertEqual(NativeRequests.message(error), "Native request timeout")
@@ -552,9 +566,30 @@ final class BrowserFetchTests: XCTestCase {
             XCTAssertEqual(NativeRequests.message(error), "Native request cancelled")
         }
         XCTAssertLessThan(Date().timeIntervalSince(started), 1.5, "the cancel did not end the request")
-        let answer = try await second.value
+        var answer = try await second.value
         XCTAssertEqual(answer["status"] as? Int, 200)
         XCTAssertEqual(answer["via"] as? String, "browser")
+
+        // Two requests waiting for a slow homepage: a cancel ends its own at once, and the page goes on loading for
+        // the other
+        try await post("/slow-root?ms=3000")
+        let waiting = NativeRequests(cookies: .webView, userAgent: { "UA" }, browser: BrowserFetch())
+        let bytes: [AnyHashable: Any] = ["url": page + "/bytes", "headers": ["User-Agent": "Test UA"]]
+        let third = Task { try await waiting.send(id: "c", bytes) }
+        let fourth = Task { try await waiting.send(id: "d", bytes) }
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let cancelled = Date()
+        waiting.cancel(["c"])
+        do {
+            _ = try await third.value
+            XCTFail("a cancelled request answered")
+        } catch {
+            XCTAssertEqual(NativeRequests.message(error), "Native request cancelled")
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(cancelled), 1, "the cancel waited for the homepage")
+        answer = try await fourth.value
+        XCTAssertEqual(answer["status"] as? Int, 200)
+        XCTAssertEqual(answer["via"] as? String, "browser", "the cancel dropped the page the other request waited for")
     }
 
     // A script can't send another site's Referer (Kwik needs AnimePahe's): such a request goes through URLSession,
