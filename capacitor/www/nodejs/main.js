@@ -541,6 +541,7 @@ async function boot() {
                 protocol: res.protocol,
                 clearanceFromSheet: res.clearanceFromSheet,
                 via: res.via,
+                browser: res.browser,
               },
               isCloudflareChallenge(axiosResponse),
             );
@@ -1402,7 +1403,12 @@ async function boot() {
   if (isIOS && process.env.STRAWVERSE_SELFTEST_ALLOWED === "1") {
     router.post("/api/cf-bypass/probe", async (req, res) => {
       try {
-        const response = await global.axios.get(String(req.body.args?.[0]));
+        const url = String(req.body.args?.[0]);
+        // PlayerUITests' stream on 127.0.0.1 left a stream Referer for the host (PlayerController's default);
+        // without it the probe goes out with the page's own origin, as a provider's API request does
+        const parts = new URL(url).hostname.split(".");
+        parts.forEach((_, i) => delete global.proxyRefererCache?.[parts.slice(i).join(".")]);
+        const response = await global.axios.get(url);
         res.json({
           ok: true,
           result: {
