@@ -59,9 +59,14 @@ final class VerificationUITests: XCTestCase {
         print("protected after the check: status \(answer?["status"] ?? "none"), through the app \(answer?["native"] ?? "none")")
         XCTAssertEqual(answer?["status"] as? Int, 200, "the retried request did not get the content: \(answer?["error"] ?? "")")
         XCTAssertEqual(answer?["native"] as? Bool, true, "the retried request did not go through the app")
-        // The hidden browser page that sent it (BrowserFetch) never asked the site for a page: no request to /
-        print("requests to / since the reset: \(rootHits().map { "\($0)" } ?? "none")")
-        XCTAssertEqual(rootHits(), 0, "the hidden browser page asked the site for /")
+        // The hidden browser page that sent it (BrowserFetch) loaded the homepage, whose script ran (the protected
+        // endpoint wants that), and never ran a challenge page's script
+        let hits = stats()
+        print("requests since the reset: / \(hits["root"] ?? -1), homepage script \(hits["page_script_ran"] ?? -1), "
+              + "challenge script \(hits["challenge_ran"] ?? -1)")
+        XCTAssertGreaterThanOrEqual(hits["root"] ?? 0, 1, "the hidden browser page did not load the homepage")
+        XCTAssertGreaterThanOrEqual(hits["page_script_ran"] ?? 0, 1, "the homepage's script did not run")
+        XCTAssertEqual(hits["challenge_ran"], 0, "a challenge page's script ran")
     }
 
     // An endpoint that stays challenged after its check opens the sheet once, then fails with a clear error the GUI
@@ -116,12 +121,13 @@ final class VerificationUITests: XCTestCase {
         return app
     }
 
-    /// How often the check page was asked for / since its reset (cf-test-page.py /stats)
-    private func rootHits() -> Int? {
+    /// How often the check page was asked for /, /page-script-ran and /challenge-ran since its reset
+    /// (cf-test-page.py /stats)
+    private func stats() -> [String: Int] {
         let done = DispatchSemaphore(value: 0)
-        var hits: Int?
+        var hits: [String: Int] = [:]
         URLSession.shared.dataTask(with: URL(string: page + "/stats")!) { data, _, _ in
-            hits = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any])?["root"] as? Int
+            hits = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Int]) ?? [:]
             done.signal()
         }.resume()
         _ = done.wait(timeout: .now() + 15)

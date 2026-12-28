@@ -401,19 +401,23 @@ final class CloudflareBypassPluginTests: XCTestCase {
 /// which the workflow serves on 127.0.0.1:18547 while these run; never a real site.
 final class BrowserFetchTests: XCTestCase {
     private let page = "http://127.0.0.1:18547"
+    /// The cf_clearance the test page set for "Test UA", as the sheet's check does
+    private var clearance = ""
 
     override func setUp() async throws {
         try await post("/reset")
         await clearCookies()
-        await setCookie("cf_clearance", "checked")
+        await MainActor.run { BrowserFetch.userAgents = [:] }
+        clearance = try await passTheCheck()
+        await setCookie("cf_clearance", clearance)
     }
 
     override func tearDown() async throws {
         await clearCookies()
     }
 
-    // A host whose check passed (a cf_clearance in the sheet's store) is sent from the hidden page: status, headers and
-    // bytes as they came, a challenge answer as it is; the page never asks the site for a page of its own
+    // A host whose check passed (a cf_clearance in the sheet's store) is sent from the hidden page, once it loaded the
+    // site's homepage and that page's script ran: status, headers and bytes as they came, a challenge answer as it is
     func testBrowserRequestAnswersStatusHeadersAndBytes() async throws {
         let browser = BrowserFetch()
         let requests = NativeRequests(cookies: .webView, userAgent: { "UA" }, browser: browser)
@@ -424,9 +428,50 @@ final class BrowserFetchTests: XCTestCase {
         XCTAssertEqual(answer["data"].flatMap { $0 as? String }.flatMap { Data(base64Encoded: $0) }, Data((0...255).map { UInt8($0) }))
         XCTAssertEqual(answer["clearanceFromSheet"] as? Bool, true)
         let allowed = await browser.allowedNavigations
-        XCTAssertEqual(allowed, 1, "only the hidden page's own empty page")
-        let hits = try await rootHits()
-        XCTAssertEqual(hits, 0, "the hidden page asked the site for /")
+        XCTAssertEqual(allowed, 1, "only the homepage load")
+        let hits = try await stats()
+        XCTAssertEqual(hits["root"], 1, "the hidden page did not load the homepage once")
+        XCTAssertGreaterThanOrEqual(hits["page_script_ran"] ?? 0, 1, "the homepage's script did not run")
+        XCTAssertEqual(hits["challenge_ran"], 0)
+    }
+
+    // An endpoint that wants the homepage's scripts to have run (as Cloudflare does) answers the hidden page; the page
+    // is reused, and loaded again once the host's check passed in the sheet anew
+    func testBrowserRequestComesFromTheLoadedHomepage() async throws {
+        let browser = BrowserFetch()
+        let requests = NativeRequests(cookies: .webView, userAgent: { "UA" }, browser: browser)
+        var answer = try await requests.send(id: "1", ["url": page + "/protected", "headers": ["User-Agent": "Test UA"]])
+        XCTAssertEqual(answer["via"] as? String, "browser")
+        XCTAssertEqual(answer["status"] as? Int, 200, "the protected endpoint did not answer the hidden page")
+        answer = try await requests.send(id: "2", ["url": page + "/protected", "headers": ["User-Agent": "Test UA"]])
+        XCTAssertEqual(answer["status"] as? Int, 200)
+        var hits = try await stats()
+        XCTAssertEqual(hits["root"], 1, "the hidden page was not reused")
+        await browser.forget(host: "127.0.0.1")
+        answer = try await requests.send(id: "3", ["url": page + "/protected", "headers": ["User-Agent": "Test UA"]])
+        XCTAssertEqual(answer["status"] as? Int, 200)
+        hits = try await stats()
+        XCTAssertEqual(hits["root"], 2, "the homepage was not loaded again after forget")
+    }
+
+    // A cf_clearance the site no longer takes: the homepage answers with a challenge, which the hidden page stops before
+    // it runs; the request answers as a challenge (for the user's sheet), and the page is dropped
+    func testHiddenPageStopsAChallengeBeforeItRuns() async throws {
+        await setCookie("cf_clearance", "stale")
+        let browser = BrowserFetch()
+        let requests = NativeRequests(cookies: .webView, userAgent: { "UA" }, browser: browser)
+        let answer = try await requests.send(id: "1", ["url": page + "/bytes", "headers": ["User-Agent": "Test UA"]])
+        XCTAssertEqual(answer["via"] as? String, "browser")
+        XCTAssertEqual(answer["status"] as? Int, 403)
+        XCTAssertEqual((answer["headers"] as? [String: String])?["cf-mitigated"], "challenge")
+        XCTAssertEqual(answer["data"] as? String, "")
+        // Let a script that slipped through reach the page before it is counted
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        let hits = try await stats()
+        XCTAssertEqual(hits["root"], 1)
+        XCTAssertEqual(hits["challenge_ran"], 0, "the challenge page's script ran")
+        let view = await browser.view(for: URL(string: page + "/")!)
+        XCTAssertNil(view, "the challenged page was kept")
     }
 
     // The store's cookies go out (not the request's own Cookie header), and Set-Cookie lands in the store
@@ -435,13 +480,13 @@ final class BrowserFetchTests: XCTestCase {
         let answer = try await requests.send(id: "1", ["url": page + "/cookies", "headers": ["Cookie": "node=1", "User-Agent": "Test UA"]])
         XCTAssertEqual(answer["via"] as? String, "browser")
         let sent = answer["data"].flatMap { $0 as? String }.flatMap { Data(base64Encoded: $0) }.map { String(decoding: $0, as: UTF8.self) }
-        XCTAssertTrue(sent?.contains("cf_clearance=checked") == true, "the store's cf_clearance was not sent")
+        XCTAssertTrue(sent?.contains("cf_clearance=" + clearance) == true, "the store's cf_clearance was not sent")
         XCTAssertFalse(sent?.contains("node=1") == true, "the request's own Cookie header was sent")
         let names = await cookieNames()
         XCTAssertTrue(names.contains("browser_set"), "Set-Cookie did not reach the store")
     }
 
-    // Every navigation of the hidden page but its own empty page is cancelled, and reaches no site
+    // Once the homepage loaded, every main-frame navigation of the hidden page is cancelled, and reaches no site
     func testHiddenPageCancelsEveryOtherNavigation() async throws {
         let browser = BrowserFetch()
         let requests = NativeRequests(cookies: .webView, userAgent: { "UA" }, browser: browser)
@@ -451,18 +496,24 @@ final class BrowserFetchTests: XCTestCase {
         // A Debug build's hidden page tries one navigation of its own once loaded (BrowserFetch): let it settle
         try await Task.sleep(nanoseconds: 1_000_000_000)
         let before = await browser.cancelledNavigations
-        await MainActor.run { _ = view?.load(URLRequest(url: URL(string: self.page + "/")!)) }
+        await MainActor.run {
+            _ = view?.load(URLRequest(url: URL(string: self.page + "/")!))
+        }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        await MainActor.run { _ = view?.load(URLRequest(url: URL(string: "http://localhost:18547/")!)) }
         try await Task.sleep(nanoseconds: 2_000_000_000)
         let allowed = await browser.allowedNavigations
         let cancelled = await browser.cancelledNavigations
         XCTAssertEqual(allowed, 1)
-        XCTAssertEqual(cancelled, before + 1)
-        let hits = try await rootHits()
-        XCTAssertEqual(hits, 0, "a navigation reached the site")
+        XCTAssertEqual(cancelled, before + 2)
+        let hits = try await stats()
+        XCTAssertEqual(hits["root"], 1, "a navigation reached the site")
     }
 
     func testBrowserRequestTimesOut() async throws {
         let requests = NativeRequests(cookies: .webView, userAgent: { "UA" }, browser: BrowserFetch(timeout: 1))
+        // The homepage loads first, on its own timeout
+        _ = try await requests.send(id: "0", ["url": page + "/bytes", "headers": ["User-Agent": "Test UA"]])
         let started = Date()
         do {
             _ = try await requests.send(id: "1", ["url": page + "/slow?ms=6000", "headers": ["User-Agent": "Test UA"]])
@@ -545,10 +596,24 @@ final class BrowserFetchTests: XCTestCase {
         _ = try await URLSession.shared.data(for: request)
     }
 
-    /// How often the test page was asked for /
-    private func rootHits() async throws -> Int {
+    /// How often the test page was asked for /, /challenge-ran and /page-script-ran
+    private func stats() async throws -> [String: Int] {
         let (data, _) = try await URLSession.shared.data(from: URL(string: page + "/stats")!)
-        return try XCTUnwrap((try JSONSerialization.jsonObject(with: data) as? [String: Any])?["root"] as? Int)
+        return try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Int])
+    }
+
+    /// The test page's check, passed for "Test UA" outside the store: its cf_clearance
+    private func passTheCheck() async throws -> String {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        var request = URLRequest(url: URL(string: page + "/pass")!, timeoutInterval: 10)
+        request.httpMethod = "POST"
+        request.setValue("Test UA", forHTTPHeaderField: "User-Agent")
+        let (_, response) = try await URLSession(configuration: configuration).data(for: request)
+        let http = try XCTUnwrap(response as? HTTPURLResponse)
+        let fields = http.allHeaderFields as? [String: String] ?? [:]
+        let cookies = HTTPCookie.cookies(withResponseHeaderFields: fields, for: try XCTUnwrap(http.url))
+        return try XCTUnwrap(cookies.first { $0.name == "cf_clearance" }?.value)
     }
 }
 
