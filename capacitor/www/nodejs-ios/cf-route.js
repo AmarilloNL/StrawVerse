@@ -70,17 +70,19 @@ function routeLine(config, decision) {
 
 /**
  * app.log line for the app's answer to a native request: its status, `challenge` (the interceptor's check), whether
- * it had a cf-mitigated header, the HTTP protocol the app used, whether Node's request carried a cf_clearance and
- * whether the one the app sent was the sheet's. Only numbers, booleans and a checked protocol name.
+ * it had a cf-mitigated header, the HTTP protocol the app used, whether Node's request carried a cf_clearance,
+ * whether the one the app sent was the sheet's, and how the app sent it (`via`: the hidden browser page or
+ * URLSession). Only numbers, booleans, a checked protocol name and fixed words.
  */
-function answerLine(config, { status, headers, protocol, clearanceFromSheet }, challenge) {
+function answerLine(config, { status, headers, protocol, clearanceFromSheet, via }, challenge) {
   const label = logLabel(config);
   if (!label) return null;
   const name = typeof protocol === "string" && /^[a-z0-9./-]{1,12}$/i.test(protocol) ? protocol : "unknown";
   return (
     `[ios] cf answer: ${label} ${Number.isInteger(status) ? status : 0}, challenge: ${challenge === true}, ` +
     `cf-mitigated: ${Object.keys(headers || {}).some((k) => k.toLowerCase() === "cf-mitigated")}, protocol: ${name}, ` +
-    `clearance sent: ${carriesClearance(config)}, clearance from sheet: ${clearanceFromSheet === true}`
+    `clearance sent: ${carriesClearance(config)}, clearance from sheet: ${clearanceFromSheet === true}, ` +
+    `via: ${via === "browser" || via === "session" ? via : "unknown"}`
   );
 }
 
