@@ -501,6 +501,7 @@ final class BrowserFetchTests: XCTestCase {
         var answer = try await requests.send(id: "1", ["url": page + "/bytes", "headers": [
             "User-Agent": "Test UA", "Referer": "https://animepahe.example/anime/x"]])
         XCTAssertEqual(answer["via"] as? String, "session")
+        XCTAssertEqual(answer["browser"] as? String, "cross-origin referer")
         XCTAssertEqual(answer["status"] as? Int, 200)
         answer = try await requests.send(id: "2", ["url": page + "/bytes", "headers": [
             "User-Agent": "Test UA", "Referer": page + "/somewhere"]])
@@ -515,6 +516,7 @@ final class BrowserFetchTests: XCTestCase {
         StubProtocol.answer { _ in (200, [:], Data("ok".utf8)) }
         let answer = try await requests.send(id: "1", ["url": "https://nocheck.test/a"])
         XCTAssertEqual(answer["via"] as? String, "session")
+        XCTAssertEqual(answer["browser"] as? String, "no clearance")
         XCTAssertEqual(StubProtocol.requests.last?.url?.absoluteString, "https://nocheck.test/a")
         let view = await browser.view(for: URL(string: "https://nocheck.test/")!)
         XCTAssertNil(view)

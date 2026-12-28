@@ -181,6 +181,18 @@ test("on iOS the app's answer is logged as status, challenge, cf-mitigated, prot
     answerLine({ url: "https://kwik.cx/f/a" }, { status: 200, headers: {}, protocol: "http/1.1", via: "browser" }, false),
     "[ios] cf answer: Kwik 200, challenge: false, cf-mitigated: false, protocol: http/1.1, clearance sent: false, clearance from sheet: false, via: browser",
   );
+  // Sent with URLSession: why not from the hidden browser page, in fixed words
+  for (const [browser, shown] of [
+    ["no clearance", "no clearance"],
+    ["cross-origin referer", "cross-origin referer"],
+    ["none", "none"],
+    ["failed (WKError)", "failed (WKError)"],
+    ["failed (https://x/?q=1)", "unknown"],
+    [undefined, "unknown"],
+  ]) {
+    assert.match(answerLine(config, { status: 200, headers: {}, via: "session", browser }, false), new RegExp(`, via: session, browser: ${shown.replace(/[()]/g, "\\$&")}$`));
+  }
+  assert.match(answerLine(config, { status: 200, headers: {}, via: "browser", browser: "no clearance" }, false), /, via: browser$/);
   // How the app sent it: its own word, or "unknown"
   for (const via of [undefined, "", "Browser", "browser; x=1"]) {
     assert.match(answerLine(config, { status: 200, headers: {}, via }, false), /, via: unknown$/);
