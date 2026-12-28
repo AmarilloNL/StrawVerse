@@ -1,4 +1,5 @@
 import Capacitor
+import WebKit
 import XCTest
 
 final class CloudflareBypassPluginTests: XCTestCase {
@@ -329,6 +330,7 @@ final class CloudflareBypassPluginTests: XCTestCase {
         XCTAssertEqual(StubProtocol.requests.last?.value(forHTTPHeaderField: "Cookie"),
                        "__cf_bm=bm; cf_clearance=sheet; cf_chl_rc_m=chl; __cflb=lb; mine=node; cf_chl_other=node")
         XCTAssertEqual(answer["clearanceFromSheet"] as? Bool, true)
+        XCTAssertEqual(answer["via"] as? String, "session", "no browser: URLSession")
 
         // The store has no cf_clearance for this host: the request's own goes out, and it is not the sheet's
         answer = try await requests.send(id: "2", ["url": "https://other.test/", "headers": ["Cookie": "cf_clearance=node"]])
@@ -392,6 +394,145 @@ final class CloudflareBypassPluginTests: XCTestCase {
                                                 error: { error in result = "rejected: \(error?.message ?? "")" })
         method(call)
         return result
+    }
+}
+
+/// The hidden browser page (BrowserFetch) against the stand-in check page (capacitor/ios/scripts/cf-test-page.py),
+/// which the workflow serves on 127.0.0.1:18547 while these run; never a real site.
+final class BrowserFetchTests: XCTestCase {
+    private let page = "http://127.0.0.1:18547"
+
+    override func setUp() async throws {
+        try await post("/reset")
+        await clearCookies()
+        await setCookie("cf_clearance", "checked")
+    }
+
+    override func tearDown() async throws {
+        await clearCookies()
+    }
+
+    // A host whose check passed (a cf_clearance in the sheet's store) is sent from the hidden page: status, headers and
+    // bytes as they came, a challenge answer as it is; the page never asks the site for a page of its own
+    func testBrowserRequestAnswersStatusHeadersAndBytes() async throws {
+        let browser = BrowserFetch()
+        let requests = NativeRequests(cookies: .webView, userAgent: { "UA" }, browser: browser)
+        let answer = try await requests.send(id: "1", ["url": page + "/bytes?status=403", "headers": ["User-Agent": "Test UA"]])
+        XCTAssertEqual(answer["via"] as? String, "browser", "the hidden page did not send it")
+        XCTAssertEqual(answer["status"] as? Int, 403)
+        XCTAssertEqual((answer["headers"] as? [String: String])?["cf-mitigated"], "challenge")
+        XCTAssertEqual(answer["data"].flatMap { $0 as? String }.flatMap { Data(base64Encoded: $0) }, Data((0...255).map { UInt8($0) }))
+        XCTAssertEqual(answer["clearanceFromSheet"] as? Bool, true)
+        let allowed = await browser.allowedNavigations
+        let cancelled = await browser.cancelledNavigations
+        XCTAssertEqual(allowed, 1, "only the hidden page's own empty page")
+        XCTAssertEqual(cancelled, 0)
+        let hits = try await rootHits()
+        XCTAssertEqual(hits, 0, "the hidden page asked the site for /")
+    }
+
+    // The store's cookies go out (not the request's own Cookie header), and Set-Cookie lands in the store
+    func testBrowserRequestSendsAndKeepsTheStoreCookies() async throws {
+        let requests = NativeRequests(cookies: .webView, userAgent: { "UA" }, browser: BrowserFetch())
+        let answer = try await requests.send(id: "1", ["url": page + "/cookies", "headers": ["Cookie": "node=1", "User-Agent": "Test UA"]])
+        XCTAssertEqual(answer["via"] as? String, "browser")
+        let sent = answer["data"].flatMap { $0 as? String }.flatMap { Data(base64Encoded: $0) }.map { String(decoding: $0, as: UTF8.self) }
+        XCTAssertTrue(sent?.contains("cf_clearance=checked") == true, "the store's cf_clearance was not sent")
+        XCTAssertFalse(sent?.contains("node=1") == true, "the request's own Cookie header was sent")
+        let names = await cookieNames()
+        XCTAssertTrue(names.contains("browser_set"), "Set-Cookie did not reach the store")
+    }
+
+    // Every navigation of the hidden page but its own empty page is cancelled, and reaches no site
+    func testHiddenPageCancelsEveryOtherNavigation() async throws {
+        let browser = BrowserFetch()
+        let requests = NativeRequests(cookies: .webView, userAgent: { "UA" }, browser: browser)
+        _ = try await requests.send(id: "1", ["url": page + "/bytes", "headers": ["User-Agent": "Test UA"]])
+        let view = await browser.view(for: URL(string: page + "/")!)
+        XCTAssertNotNil(view, "no hidden page")
+        await MainActor.run { _ = view?.load(URLRequest(url: URL(string: self.page + "/")!)) }
+        try await Task.sleep(nanoseconds: 2_000_000_000)
+        let allowed = await browser.allowedNavigations
+        let cancelled = await browser.cancelledNavigations
+        XCTAssertEqual(allowed, 1)
+        XCTAssertEqual(cancelled, 1)
+        let hits = try await rootHits()
+        XCTAssertEqual(hits, 0, "a navigation reached the site")
+    }
+
+    func testBrowserRequestTimesOut() async throws {
+        let requests = NativeRequests(cookies: .webView, userAgent: { "UA" }, browser: BrowserFetch(timeout: 1))
+        let started = Date()
+        do {
+            _ = try await requests.send(id: "1", ["url": page + "/slow?ms=6000", "headers": ["User-Agent": "Test UA"]])
+            XCTFail("a timed-out request answered")
+        } catch {
+            XCTAssertEqual(NativeRequests.message(error), "Native request timeout")
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+    }
+
+    // A cancel ends its own request only
+    func testCancelEndsOnlyItsBrowserRequest() async throws {
+        let requests = NativeRequests(cookies: .webView, userAgent: { "UA" }, browser: BrowserFetch())
+        let options: [AnyHashable: Any] = ["url": page + "/slow?ms=3000", "headers": ["User-Agent": "Test UA"]]
+        let first = Task { try await requests.send(id: "a", options) }
+        let second = Task { try await requests.send(id: "b", options) }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        let started = Date()
+        requests.cancel(["a"])
+        do {
+            _ = try await first.value
+            XCTFail("a cancelled request answered")
+        } catch {
+            XCTAssertEqual(NativeRequests.message(error), "Native request cancelled")
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1.5, "the cancel did not end the request")
+        let answer = try await second.value
+        XCTAssertEqual(answer["status"] as? Int, 200)
+        XCTAssertEqual(answer["via"] as? String, "browser")
+    }
+
+    // A host without a cf_clearance in the store goes through URLSession as before
+    func testHostWithoutClearanceUsesURLSession() async throws {
+        let browser = BrowserFetch()
+        let requests = NativeRequests(cookies: .webView, userAgent: { "UA" }, protocolClasses: [StubProtocol.self],
+                                      browser: browser)
+        StubProtocol.answer { _ in (200, [:], Data("ok".utf8)) }
+        let answer = try await requests.send(id: "1", ["url": "https://nocheck.test/a"])
+        XCTAssertEqual(answer["via"] as? String, "session")
+        XCTAssertEqual(StubProtocol.requests.last?.url?.absoluteString, "https://nocheck.test/a")
+        let view = await browser.view(for: URL(string: "https://nocheck.test/")!)
+        XCTAssertNil(view)
+    }
+
+    @MainActor private func setCookie(_ name: String, _ value: String) async {
+        let cookie = HTTPCookie(properties: [.name: name, .value: value, .domain: "127.0.0.1", .path: "/"])!
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        await withCheckedContinuation { done in store.setCookie(cookie) { done.resume() } }
+    }
+
+    @MainActor private func cookieNames() async -> [String] {
+        await WKWebsiteDataStore.default().httpCookieStore.allCookies().map(\.name)
+    }
+
+    @MainActor private func clearCookies() async {
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        for cookie in await store.allCookies() where cookie.domain == "127.0.0.1" {
+            await withCheckedContinuation { done in store.delete(cookie) { done.resume() } }
+        }
+    }
+
+    private func post(_ path: String) async throws {
+        var request = URLRequest(url: URL(string: page + path)!, timeoutInterval: 10)
+        request.httpMethod = "POST"
+        _ = try await URLSession.shared.data(for: request)
+    }
+
+    /// How often the test page was asked for /
+    private func rootHits() async throws -> Int {
+        let (data, _) = try await URLSession.shared.data(from: URL(string: page + "/stats")!)
+        return try XCTUnwrap((try JSONSerialization.jsonObject(with: data) as? [String: Any])?["root"] as? Int)
     }
 }
 

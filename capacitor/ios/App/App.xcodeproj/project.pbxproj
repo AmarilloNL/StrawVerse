@@ -35,6 +35,8 @@
 		5A1E00000000000000000032 /* Pods_AppTests.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5A1E00000000000000000031 /* Pods_AppTests.framework */; };
 		5A1E00000000000000000038 /* VerificationViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E00000000000000000037 /* VerificationViewController.swift */; };
 		5A1E00000000000000000039 /* VerificationViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E00000000000000000037 /* VerificationViewController.swift */; };
+		5A1E00000000000000000042 /* BrowserFetch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E00000000000000000041 /* BrowserFetch.swift */; };
+		5A1E00000000000000000043 /* BrowserFetch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E00000000000000000041 /* BrowserFetch.swift */; };
 		5A1E0000000000000000003D /* Subtitles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E0000000000000000003C /* Subtitles.swift */; };
 		5A1E0000000000000000003E /* Subtitles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E0000000000000000003C /* Subtitles.swift */; };
 		5A1E00000000000000000040 /* SubtitlesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E0000000000000000003F /* SubtitlesTests.swift */; };
@@ -94,6 +96,7 @@
 		5A1E0000000000000000002D /* CloudflareBypassPluginTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudflareBypassPluginTests.swift; sourceTree = "<group>"; };
 		5A1E0000000000000000002F /* PlayerUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerUITests.swift; sourceTree = "<group>"; };
 		5A1E00000000000000000037 /* VerificationViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VerificationViewController.swift; sourceTree = "<group>"; };
+		5A1E00000000000000000041 /* BrowserFetch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserFetch.swift; sourceTree = "<group>"; };
 		5A1E0000000000000000003C /* Subtitles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Subtitles.swift; sourceTree = "<group>"; };
 		5A1E0000000000000000003F /* SubtitlesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubtitlesTests.swift; sourceTree = "<group>"; };
 		5A1E0000000000000000003A /* VerificationUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VerificationUITests.swift; sourceTree = "<group>"; };
@@ -175,6 +178,7 @@
 				5A1E00000000000000000027 /* CloudflareBypassPlugin.swift */,
 				5A1E0000000000000000002A /* PlayerController.swift */,
 				5A1E00000000000000000037 /* VerificationViewController.swift */,
+				5A1E00000000000000000041 /* BrowserFetch.swift */,
 				5A1E0000000000000000003C /* Subtitles.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
@@ -416,6 +420,7 @@
 				5A1E00000000000000000028 /* CloudflareBypassPlugin.swift in Sources */,
 				5A1E0000000000000000002B /* PlayerController.swift in Sources */,
 				5A1E00000000000000000038 /* VerificationViewController.swift in Sources */,
+				5A1E00000000000000000042 /* BrowserFetch.swift in Sources */,
 				5A1E0000000000000000003D /* Subtitles.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -432,6 +437,7 @@
 				5A1E00000000000000000029 /* CloudflareBypassPlugin.swift in Sources */,
 				5A1E0000000000000000002C /* PlayerController.swift in Sources */,
 				5A1E00000000000000000039 /* VerificationViewController.swift in Sources */,
+				5A1E00000000000000000043 /* BrowserFetch.swift in Sources */,
 				5A1E0000000000000000003E /* Subtitles.swift in Sources */,
 				5A1E00000000000000000040 /* SubtitlesTests.swift in Sources */,
 			);

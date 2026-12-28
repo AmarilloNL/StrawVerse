@@ -172,19 +172,23 @@ test("on iOS the route of a protected host's or a clearance-carrying request is 
 
 test("on iOS the app's answer is logged as status, challenge, cf-mitigated, protocol and clearance booleans only", () => {
   const config = { url: "https://animepahe.pw/api?m=release&id=secret", headers: { Cookie: "cf_clearance=SECRET; __cf_bm=B" } };
-  const answer = { status: 403, headers: { "cf-mitigated": "challenge", "cf-ray": "r" }, protocol: "h2", clearanceFromSheet: true };
+  const answer = { status: 403, headers: { "cf-mitigated": "challenge", "cf-ray": "r" }, protocol: "h2", clearanceFromSheet: true, via: "session" };
   assert.equal(
     answerLine(config, answer, true),
-    "[ios] cf answer: AnimePahe 403, challenge: true, cf-mitigated: true, protocol: h2, clearance sent: true, clearance from sheet: true",
+    "[ios] cf answer: AnimePahe 403, challenge: true, cf-mitigated: true, protocol: h2, clearance sent: true, clearance from sheet: true, via: session",
   );
   assert.equal(
-    answerLine({ url: "https://kwik.cx/f/a" }, { status: 200, headers: {}, protocol: "http/1.1" }, false),
-    "[ios] cf answer: Kwik 200, challenge: false, cf-mitigated: false, protocol: http/1.1, clearance sent: false, clearance from sheet: false",
+    answerLine({ url: "https://kwik.cx/f/a" }, { status: 200, headers: {}, protocol: "http/1.1", via: "browser" }, false),
+    "[ios] cf answer: Kwik 200, challenge: false, cf-mitigated: false, protocol: http/1.1, clearance sent: false, clearance from sheet: false, via: browser",
   );
+  // How the app sent it: its own word, or "unknown"
+  for (const via of [undefined, "", "Browser", "browser; x=1"]) {
+    assert.match(answerLine(config, { status: 200, headers: {}, via }, false), /, via: unknown$/);
+  }
   // An app without protocol, or an odd one: no value of the app's goes into the log unchecked
   for (const protocol of [undefined, "", "h2; secret=1", "x".repeat(40)]) {
     assert.match(answerLine(config, { status: 200, headers: {}, protocol }, false), /, protocol: unknown, /);
   }
   assert.match(answerLine(config, { status: "200 OK", headers: {} }, false), /^\[ios\] cf answer: AnimePahe 0, /);
-  assert.match(answerLine(config, { status: 200, headers: {}, clearanceFromSheet: "yes" }, false), /clearance from sheet: false$/);
+  assert.match(answerLine(config, { status: 200, headers: {}, clearanceFromSheet: "yes" }, false), /clearance from sheet: false, /);
 });
