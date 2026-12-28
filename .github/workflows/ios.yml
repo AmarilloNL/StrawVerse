@@ -594,7 +594,7 @@ jobs:
                       shutil.copy(src + "/" + a["exportedFileName"], dst + "/xcuitest-" + re.sub(r"[\":<>|*?\r\n]", "_", a["suggestedHumanReadableName"]))
           ' "$RUNNER_TEMP/verification-attachments" "$GITHUB_WORKSPACE/screenshots" || true
           xcrun simctl spawn "$UDID" log show --last 15m --style compact \
-            --predicate 'process == "App" AND eventMessage CONTAINS "[cf]"' | grep -o '\[cf\].*' || true
+            --predicate 'process == "App" AND eventMessage CONTAINS "[cf]"' | grep -o '\[cf\].*' | tee "$RUNNER_TEMP/cf-app-log.txt" || true
           # The backend's Cloudflare diagnostics in app.log (labels, routes, statuses, booleans): the requests sent with
           # the check's cookie went through the app, which reports its protocol and that the cookie was the sheet's
           find "$(xcrun simctl get_app_container "$UDID" app.strawverse.ios data)" -name 'app*.log' \
@@ -603,6 +603,9 @@ jobs:
           [ "$status" = 0 ] || exit $status
           grep -q 'cf route: other site native, clearance sent: true' "$RUNNER_TEMP/cf-diagnostics.txt" \
             || { echo "::error::app.log has no route line for the request sent with the check's cookie"; exit 1; }
+          # A Debug build's hidden browser page tries one navigation to the site once loaded; it must be cancelled
+          grep -q 'hidden page cancelled a navigation' "$RUNNER_TEMP/cf-app-log.txt" \
+            || { echo "::error::the hidden browser page did not cancel its navigation"; exit 1; }
           # After the check the page's own content comes from the hidden browser page (BrowserFetch)
           grep -qE 'cf answer: other site 200, .*clearance sent: true, clearance from sheet: true, via: browser' "$RUNNER_TEMP/cf-diagnostics.txt" \
             || { echo "::error::app.log has no 200 answer from the hidden browser page with the sheet's cookie"; exit 1; }

@@ -424,9 +424,7 @@ final class BrowserFetchTests: XCTestCase {
         XCTAssertEqual(answer["data"].flatMap { $0 as? String }.flatMap { Data(base64Encoded: $0) }, Data((0...255).map { UInt8($0) }))
         XCTAssertEqual(answer["clearanceFromSheet"] as? Bool, true)
         let allowed = await browser.allowedNavigations
-        let cancelled = await browser.cancelledNavigations
         XCTAssertEqual(allowed, 1, "only the hidden page's own empty page")
-        XCTAssertEqual(cancelled, 0)
         let hits = try await rootHits()
         XCTAssertEqual(hits, 0, "the hidden page asked the site for /")
     }
@@ -450,12 +448,15 @@ final class BrowserFetchTests: XCTestCase {
         _ = try await requests.send(id: "1", ["url": page + "/bytes", "headers": ["User-Agent": "Test UA"]])
         let view = await browser.view(for: URL(string: page + "/")!)
         XCTAssertNotNil(view, "no hidden page")
+        // A Debug build's hidden page tries one navigation of its own once loaded (BrowserFetch): let it settle
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        let before = await browser.cancelledNavigations
         await MainActor.run { _ = view?.load(URLRequest(url: URL(string: self.page + "/")!)) }
         try await Task.sleep(nanoseconds: 2_000_000_000)
         let allowed = await browser.allowedNavigations
         let cancelled = await browser.cancelledNavigations
         XCTAssertEqual(allowed, 1)
-        XCTAssertEqual(cancelled, 1)
+        XCTAssertEqual(cancelled, before + 1)
         let hits = try await rootHits()
         XCTAssertEqual(hits, 0, "a navigation reached the site")
     }
