@@ -493,6 +493,19 @@ final class BrowserFetchTests: XCTestCase {
         XCTAssertEqual(answer["via"] as? String, "browser")
     }
 
+    // A script can't send another site's Referer (Kwik needs AnimePahe's): such a request goes through URLSession,
+    // one with its own origin's Referer through the hidden page
+    func testCrossOriginRefererUsesURLSession() async throws {
+        let requests = NativeRequests(cookies: .webView, userAgent: { "UA" }, browser: BrowserFetch())
+        var answer = try await requests.send(id: "1", ["url": page + "/bytes", "headers": [
+            "User-Agent": "Test UA", "Referer": "https://animepahe.example/anime/x"]])
+        XCTAssertEqual(answer["via"] as? String, "session")
+        XCTAssertEqual(answer["status"] as? Int, 200)
+        answer = try await requests.send(id: "2", ["url": page + "/bytes", "headers": [
+            "User-Agent": "Test UA", "Referer": page + "/somewhere"]])
+        XCTAssertEqual(answer["via"] as? String, "browser")
+    }
+
     // A host without a cf_clearance in the store goes through URLSession as before
     func testHostWithoutClearanceUsesURLSession() async throws {
         let browser = BrowserFetch()
