@@ -591,7 +591,16 @@ jobs:
           ' "$RUNNER_TEMP/verification-attachments" "$GITHUB_WORKSPACE/screenshots" || true
           xcrun simctl spawn "$UDID" log show --last 15m --style compact \
             --predicate 'process == "App" AND eventMessage CONTAINS "[cf]"' | grep -o '\[cf\].*' || true
+          # The backend's Cloudflare diagnostics in app.log (labels, routes, statuses, booleans): the requests sent with
+          # the check's cookie went through the app, which reports its protocol and that the cookie was the sheet's
+          find "$(xcrun simctl get_app_container "$UDID" app.strawverse.ios data)" -name 'app*.log' \
+            -exec grep -ho '\[ios\] cf .*' {} + > "$RUNNER_TEMP/cf-diagnostics.txt" || true
+          cat "$RUNNER_TEMP/cf-diagnostics.txt"
           [ "$status" = 0 ] || exit $status
+          grep -q 'cf route: other site native, clearance sent: true' "$RUNNER_TEMP/cf-diagnostics.txt" \
+            || { echo "::error::app.log has no route line for the request sent with the check's cookie"; exit 1; }
+          grep -qE 'cf answer: other site [0-9]+, .*protocol: http/1\.1, clearance sent: true, clearance from sheet: true' "$RUNNER_TEMP/cf-diagnostics.txt" \
+            || { echo "::error::app.log has no answer line with the protocol and the sheet's cookie"; exit 1; }
           # The test has ended and stopped the app; start it again to ask its backend
           xcrun simctl launch "$UDID" app.strawverse.ios > /dev/null
           end=$((SECONDS + 120))

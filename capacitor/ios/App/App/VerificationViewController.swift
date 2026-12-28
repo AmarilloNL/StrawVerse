@@ -161,8 +161,10 @@ struct VerificationQueue<Waiter> {
 /// The backend's requests to Cloudflare hosts (main.js, nodejs-ios/cf-route.js), sent with Apple's network stack and
 /// the verification sheet's cookies and UA: Cloudflare ties a passed check to more than its cookie, so the same
 /// request from Node stays challenged. As Android's nativeRequest (CloudflareBypassPlugin.java): the sheet's cookies
-/// for the URL and its referer under the request's own Cookie header, Set-Cookie back into the sheet's store, 30 s,
-/// at most 5 redirects, at most 30 MB, the body as base64. Logs events and status codes only.
+/// for the URL and its referer under the request's own Cookie header (but Cloudflare's own cookies: the sheet's win),
+/// Set-Cookie back into the sheet's store, 30 s, at most 5 redirects, at most 30 MB, the body as base64. The answer
+/// also has the HTTP protocol used and whether the cf_clearance sent was the sheet's (`clearanceFromSheet`), for
+/// main.js's log. Logs events and status codes only.
 final class NativeRequests {
     struct Cookies {
         var all: () async -> [HTTPCookie]
@@ -279,7 +281,10 @@ final class NativeRequests {
             headers[key] = "\(value)"
         }
         NSLog("[cf] native request answered %ld", http.statusCode)
-        return ["status": http.statusCode, "data": data.base64EncodedString(), "isBase64": true, "headers": headers]
+        var answer: [String: Any] = ["status": http.statusCode, "data": data.base64EncodedString(), "isBase64": true,
+                                     "headers": headers, "clearanceFromSheet": hops.clearanceFromSheet]
+        if let name = hops.networkProtocol { answer["protocol"] = name }
+        return answer
     }
 
     fileprivate func keepCookies(_ response: HTTPURLResponse) async {
@@ -314,6 +319,11 @@ final class NativeRequests {
         }.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
     }
 
+    /// Cloudflare's own cookies, which the sheet's store has newest: the request's (Node's saved ones) may be older
+    static func isCloudflare(_ name: String) -> Bool {
+        ["cf_clearance", "__cf_bm", "__cflb"].contains(name) || name.hasPrefix("cf_chl_")
+    }
+
     /// Android's AppDatabase.mergeCookies: `base`'s cookies, each replaced or followed by `over`'s of that name
     static func merge(_ base: String?, _ over: String?) -> String {
         var pairs: [(name: String, value: String)] = []
@@ -338,6 +348,10 @@ final class NativeRequests {
         private let explicitCookies: String?
         private let referer: URL?
         private var redirects = 0
+        /// The last hop's: whether its cf_clearance was the sheet store's current one for its URL
+        private(set) var clearanceFromSheet = false
+        /// The HTTP protocol of the last transaction (h2, h3, http/1.1), when URLSession reports one
+        private(set) var networkProtocol: String?
 
         init(owner: NativeRequests, explicitCookies: String?, referer: URL?) {
             self.owner = owner
@@ -345,12 +359,24 @@ final class NativeRequests {
             self.referer = referer
         }
 
-        /// The referer's cookies, the URL's over them, the request's own over both (as on Android)
+        /// The referer's cookies, the URL's over them, the request's own over both (as on Android), and the URL's
+        /// Cloudflare cookies over all: a check's cookies are the sheet's
         func cookieHeader(for url: URL) async -> String {
             let all = await owner.cookies.all()
             let browser = NativeRequests.merge(referer.map { NativeRequests.cookieString(all, for: $0) },
                                                NativeRequests.cookieString(all, for: url))
-            return NativeRequests.merge(browser, explicitCookies)
+            let cloudflare = NativeRequests.cookieString(all.filter { NativeRequests.isCloudflare($0.name) }, for: url)
+            let header = NativeRequests.merge(NativeRequests.merge(browser, explicitCookies), cloudflare)
+            // merge keeps a name's last value, as the header does
+            let sheet = NativeRequests.merge(nil, NativeRequests.cookieString(all.filter { $0.name == "cf_clearance" }, for: url))
+            clearanceFromSheet = !sheet.isEmpty && header.split(separator: ";").contains {
+                $0.trimmingCharacters(in: .whitespaces) == sheet
+            }
+            return header
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+            networkProtocol = metrics.transactionMetrics.last?.networkProtocolName
         }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
