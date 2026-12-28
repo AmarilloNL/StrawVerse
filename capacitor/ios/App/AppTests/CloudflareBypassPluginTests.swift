@@ -404,7 +404,15 @@ final class BrowserFetchTests: XCTestCase {
     /// The cf_clearance the test page set for "Test UA", as the sheet's check does
     private var clearance = ""
 
+    /// WebKit's processes start once per test run; on a CI runner that can take minutes, past the homepage load's
+    /// timeout, so the first test warms them up with a page of its own
+    @MainActor private static var warm = false
+
     override func setUp() async throws {
+        if !(await Self.warm) {
+            try await warmUp()
+            await MainActor.run { Self.warm = true }
+        }
         try await post("/reset")
         await clearCookies()
         await MainActor.run { BrowserFetch.userAgents = [:] }
@@ -602,6 +610,19 @@ final class BrowserFetchTests: XCTestCase {
         return try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Int])
     }
 
+    @MainActor private func warmUp() async throws {
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: WKWebViewConfiguration())
+        let loaded = WarmUp()
+        view.navigationDelegate = loaded
+        let started = Date()
+        view.load(URLRequest(url: URL(string: page + "/stats")!))
+        while !loaded.done, Date().timeIntervalSince(started) < 400 {
+            try await Task.sleep(nanoseconds: 200_000_000)
+        }
+        print("WebKit warm-up: \(loaded.done ? "loaded" : "not loaded") in \(Int(Date().timeIntervalSince(started))) s")
+        view.navigationDelegate = nil
+    }
+
     /// The test page's check, passed for "Test UA" outside the store: its cf_clearance
     private func passTheCheck() async throws -> String {
         let configuration = URLSessionConfiguration.ephemeral
@@ -614,6 +635,15 @@ final class BrowserFetchTests: XCTestCase {
         let fields = http.allHeaderFields as? [String: String] ?? [:]
         let cookies = HTTPCookie.cookies(withResponseHeaderFields: fields, for: try XCTUnwrap(http.url))
         return try XCTUnwrap(cookies.first { $0.name == "cf_clearance" }?.value)
+    }
+}
+
+private final class WarmUp: NSObject, WKNavigationDelegate {
+    var done = false
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { done = true }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { done = true }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        done = true
     }
 }
 

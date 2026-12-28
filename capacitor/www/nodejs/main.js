@@ -1405,9 +1405,12 @@ async function boot() {
       try {
         const url = String(req.body.args?.[0]);
         // PlayerUITests' stream on 127.0.0.1 left a stream Referer for the host (PlayerController's default);
-        // without it the probe goes out with the page's own origin, as a provider's API request does
+        // without it (in memory and in the database, which the check reloads) the probe goes out with the page's own
+        // origin, as a provider's API request does
         const parts = new URL(url).hostname.split(".");
-        parts.forEach((_, i) => delete global.proxyRefererCache?.[parts.slice(i).join(".")]);
+        const domains = parts.map((_, i) => parts.slice(i).join("."));
+        domains.forEach((domain) => delete global.proxyRefererCache?.[domain]);
+        await dbRun(`DELETE FROM StreamReferer WHERE domain IN (${domains.map(() => "?").join(", ")})`, domains);
         const response = await global.axios.get(url);
         res.json({
           ok: true,
