@@ -59,6 +59,9 @@ final class VerificationUITests: XCTestCase {
         print("protected after the check: status \(answer?["status"] ?? "none"), through the app \(answer?["native"] ?? "none")")
         XCTAssertEqual(answer?["status"] as? Int, 200, "the retried request did not get the content: \(answer?["error"] ?? "")")
         XCTAssertEqual(answer?["native"] as? Bool, true, "the retried request did not go through the app")
+        // The hidden browser page that sent it (BrowserFetch) never asked the site for a page: no request to /
+        print("requests to / since the reset: \(rootHits().map { "\($0)" } ?? "none")")
+        XCTAssertEqual(rootHits(), 0, "the hidden browser page asked the site for /")
     }
 
     // An endpoint that stays challenged after its check opens the sheet once, then fails with a clear error the GUI
@@ -111,6 +114,18 @@ final class VerificationUITests: XCTestCase {
         _ = done.wait(timeout: .now() + 15)
         XCTAssertEqual(status, 204, "the check page did not reset")
         return app
+    }
+
+    /// How often the check page was asked for / since its reset (cf-test-page.py /stats)
+    private func rootHits() -> Int? {
+        let done = DispatchSemaphore(value: 0)
+        var hits: Int?
+        URLSession.shared.dataTask(with: URL(string: page + "/stats")!) { data, _, _ in
+            hits = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any])?["root"] as? Int
+            done.signal()
+        }.resume()
+        _ = done.wait(timeout: .now() + 15)
+        return hits
     }
 
     /// Asks the backend for a check until the sheet shows (the GUI may still be connecting).
