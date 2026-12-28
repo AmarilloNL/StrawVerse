@@ -63,10 +63,17 @@ final class LayoutUITests: XCTestCase {
             ("about", "Version", ["Check for Updates"]),
         ]
         for page in pages {
-            let app = launch(view: #"{"view":"settings","params":{"tab":"\#(page.tab)"}}"#)
+            // On a phone the General tab opens as the Settings menu (SettingsView's mobileSubmenuOpen); its row opens it
+            let tab = page.tab == "general" ? "" : #""tab":"\#(page.tab)""#
+            let app = launch(view: #"{"view":"settings","params":{\#(tab)}}"#)
+            if page.tab == "general" {
+                let general = app.webViews.buttons.matching(NSPredicate(format: "label == 'General'")).firstMatch
+                XCTAssertTrue(general.waitForExistence(timeout: 300), "Settings did not open")
+                general.tap()
+            }
             let texts = app.webViews.descendants(matching: .any)
             let shown = texts.matching(NSPredicate(format: "label == %@", page.shown)).firstMatch
-            XCTAssertTrue(shown.waitForExistence(timeout: 300), "\(page.tab): no \(page.shown)")
+            XCTAssertTrue(shown.waitForExistence(timeout: page.tab == "general" ? 30 : 300), "\(page.tab): no \(page.shown)")
             // The page has drawn its rows; a hidden one is not in the page at all, scrolled or not
             sleep(2)
             attachScreenshot(of: app, named: "layout-settings-ios-\(page.tab)")
