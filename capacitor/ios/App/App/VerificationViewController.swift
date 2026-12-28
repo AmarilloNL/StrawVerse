@@ -273,7 +273,7 @@ final class NativeRequests {
                 NSLog("[cf] browser request answered %ld", answer.status)
                 return ["status": answer.status, "data": answer.body.base64EncodedString(), "isBase64": true,
                         "headers": answer.headers.filter { !["content-encoding", "content-length"].contains($0.key.lowercased()) },
-                        "clearanceFromSheet": true]
+                        "clearanceFromSheet": true, "via": "browser"]
             } catch let error where error is CancellationError || error is Failure {
                 throw error
             } catch {
@@ -305,7 +305,7 @@ final class NativeRequests {
         }
         NSLog("[cf] native request answered %ld", http.statusCode)
         var answer: [String: Any] = ["status": http.statusCode, "data": data.base64EncodedString(), "isBase64": true,
-                                     "headers": headers, "clearanceFromSheet": hops.clearanceFromSheet]
+                                     "headers": headers, "clearanceFromSheet": hops.clearanceFromSheet, "via": "session"]
         if let name = hops.networkProtocol { answer["protocol"] = name }
         return answer
     }

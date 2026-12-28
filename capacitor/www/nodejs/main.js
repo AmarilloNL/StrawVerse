@@ -540,6 +540,7 @@ async function boot() {
                 headers: parsedHeaders,
                 protocol: res.protocol,
                 clearanceFromSheet: res.clearanceFromSheet,
+                via: res.via,
               },
               isCloudflareChallenge(axiosResponse),
             );

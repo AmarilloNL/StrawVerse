@@ -73,7 +73,45 @@ final class BrowserFetch {
         }
         try Task.checkCancellation()
 
-        throw Unavailable()
+        let id = UUID().uuidString
+        let null: Any = NSNull()
+        // A script may only name its own origin as referrer
+        let referrer = referer.flatMap { Self.origin($0) == origin ? $0.absoluteString : nil }
+        let arguments: [String: Any] = [
+            "id": id,
+            "url": url.absoluteString,
+            "method": method,
+            "headers": headers.filter { name, _ in !name.hasPrefix("_") && !Self.browserHeaders.contains(name.lowercased()) },
+            "body": body.map { $0.base64EncodedString() as Any } ?? null,
+            "referrer": referrer.map { $0 as Any } ?? null,
+            "timeoutMs": Int(timeout * 1000),
+            "maxBytes": NativeRequests.maxBytes,
+        ]
+        let view = page.view
+        let value: [String: Any] = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { done in
+                view.callAsyncJavaScript(Self.script, arguments: arguments, in: nil, in: .defaultClient) { result in
+                    switch result {
+                    case .success(let answer): done.resume(returning: answer as? [String: Any] ?? [:])
+                    case .failure(let error): done.resume(throwing: error)
+                    }
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in
+                view.callAsyncJavaScript("globalThis.__strawverseAborts?.[id]?.abort();", arguments: ["id": id],
+                                         in: nil, in: .defaultClient, completionHandler: nil)
+            }
+        }
+        switch value["error"] as? String {
+        case "cancelled"?: throw CancellationError()
+        case "timeout"?: throw NativeRequests.Failure("Native request timeout")
+        case "too large"?: throw NativeRequests.Failure("Native request failed: the answer is over 30 MB")
+        default: break
+        }
+        guard let status = value["status"] as? Int, let text = value["body"] as? String,
+              let data = Data(base64Encoded: text) else { throw Unavailable() }
+        return Answer(status: status, headers: value["headers"] as? [String: String] ?? [:], body: data)
     }
 
     /// Tests: the hidden view of `url`'s origin, if there is one
@@ -126,6 +164,49 @@ final class BrowserFetch {
     @MainActor fileprivate func counted(allowed: Bool) {
         if allowed { allowedNavigations += 1 } else { cancelledNavigations += 1 }
     }
+
+    /// Our own fetch, run in our own script world of the empty page: the answer's bytes as base64, never parsed or
+    /// run. Aborted by its timeout or by a cancel (`__strawverseAborts[id]`); a failed fetch (a cross-origin
+    /// redirect, the network) throws.
+    static let script = """
+    const aborts = (globalThis.__strawverseAborts ||= {});
+    const ctrl = new AbortController();
+    aborts[id] = ctrl;
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
+    try {
+      const init = { method, headers, credentials: "include", redirect: "follow", signal: ctrl.signal };
+      if (body !== null) init.body = Uint8Array.from(atob(body), (c) => c.charCodeAt(0));
+      if (referrer !== null) init.referrer = referrer;
+      const res = await fetch(url, init);
+      const chunks = [];
+      let size = 0;
+      const reader = res.body ? res.body.getReader() : null;
+      while (reader) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.length;
+        if (size > maxBytes) { ctrl.abort(); return { error: "too large" }; }
+        chunks.push(value);
+      }
+      let binary = "";
+      for (const chunk of chunks) {
+        for (let i = 0; i < chunk.length; i += 0x8000) {
+          binary += String.fromCharCode.apply(null, chunk.subarray(i, i + 0x8000));
+        }
+      }
+      const answer = {};
+      res.headers.forEach((value, name) => { answer[name] = value; });
+      return { status: res.status, headers: answer, body: btoa(binary) };
+    } catch (e) {
+      if (timedOut) return { error: "timeout" };
+      if (ctrl.signal.aborted) return { error: "cancelled" };
+      throw e;
+    } finally {
+      clearTimeout(timer);
+      delete aborts[id];
+    }
+    """
 
     /// One origin's hidden view: our empty page, and every other navigation cancelled
     private final class Page: NSObject, WKNavigationDelegate {
