@@ -74,15 +74,23 @@ final class LayoutUITests: XCTestCase {
             let texts = app.webViews.descendants(matching: .any)
             let shown = texts.matching(NSPredicate(format: "label == %@", page.shown)).firstMatch
             XCTAssertTrue(shown.waitForExistence(timeout: page.tab == "general" ? 30 : 300), "\(page.tab): no \(page.shown)")
-            // The page has drawn its rows; a hidden one is not in the page at all, scrolled or not
-            sleep(2)
+            // Settings shows "Loading configurations..." again when the backend's "mal" event comes in, a second or so
+            // after the page loads; the rows are checked once it is back, in one snapshot of the page, so a page that
+            // is loading can't pass for one without the rows. A hidden row is not in the page at all, scrolled or not.
+            sleep(5)
+            XCTAssertTrue(shown.waitForExistence(timeout: 60), "\(page.tab): no \(page.shown) after the reload")
+            let labels = try allLabels(app.webViews.firstMatch.snapshot())
             attachScreenshot(of: app, named: "layout-settings-ios-\(page.tab)")
+            XCTAssertTrue(labels.contains(page.shown), "\(page.tab): the page was not drawn when it was checked")
             for label in page.hidden {
-                let count = texts.matching(NSPredicate(format: "label == %@", label)).count
-                XCTAssertEqual(count, 0, "\(page.tab): \(label) shows on iOS")
+                XCTAssertFalse(labels.contains(label), "\(page.tab): \(label) shows on iOS")
             }
             app.terminate()
         }
+    }
+
+    private func allLabels(_ snapshot: XCUIElementSnapshot) -> [String] {
+        [snapshot.label] + snapshot.children.flatMap { allLabels($0) }
     }
 
     private func checkHeader(_ items: [(String, XCUIElement)], _ what: String) {
