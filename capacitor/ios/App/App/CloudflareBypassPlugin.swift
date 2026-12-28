@@ -20,7 +20,8 @@ public class CloudflareBypassPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentInte
     private var playRequest = 0
     private var document: UIDocumentInteractionController?
     private var verifications = VerificationQueue<CAPPluginCall>()
-    private let requests = NativeRequests(cookies: .webView, userAgent: { await VerificationViewController.defaultUserAgent })
+    private let requests = NativeRequests(cookies: .webView, userAgent: { await VerificationViewController.defaultUserAgent },
+                                          browser: BrowserFetch())
 
     /// Opens an episode in the native player, with the options PlayerActivity takes. A downloaded episode is
     /// the backend's `/video` route; a stream tries the episode's servers in order until one plays.
@@ -205,6 +206,8 @@ public class CloudflareBypassPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentInte
         let (calls, next) = verifications.finish()
         if let result {
             NSLog("[cf] verified: %ld cookies", result.cookies.components(separatedBy: "; ").count)
+            // The hidden page sends this host's requests with the user agent that passed (BrowserFetch)
+            if let host = url.flatMap({ URL(string: $0)?.host?.lowercased() }) { BrowserFetch.userAgents[host] = result.userAgent }
             calls.forEach { $0.resolve(["cookies": result.cookies, "userAgent": result.userAgent, "clientHints": [String: String]()]) }
         } else {
             NSLog("[cf] cancelled")
@@ -261,7 +264,8 @@ public class CloudflareBypassPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentInte
     }
 
     /// A backend request to a Cloudflare host (main.js, nativeBridge.js), sent by the app with the verification
-    /// sheet's cookies (NativeRequests). The call and its answer are Android's.
+    /// sheet's cookies (NativeRequests; once its check passed, by the hidden browser page, BrowserFetch). The call and
+    /// its answer are Android's.
     @objc func nativeRequest(_ call: CAPPluginCall) {
         let options = call.options ?? [:]
         guard NativeRequests.url(options) != nil else { return call.reject("Invalid URL for native request") }

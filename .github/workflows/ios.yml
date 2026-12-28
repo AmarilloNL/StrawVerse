@@ -112,12 +112,16 @@ jobs:
             || { tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild.log"; exit 1; }
           tail -n 5 "$GITHUB_WORKSPACE/logs/xcodebuild.log"
 
-      # AppTests is a standalone bundle (no host app): Bridge.swift is compiled into it.
+      # AppTests is a standalone bundle (no host app): Bridge.swift is compiled into it. BrowserFetchTests use the
+      # stand-in check page (capacitor/ios/scripts/cf-test-page.py) on 127.0.0.1, never a real site.
       - name: Unit tests (AppTests)
         working-directory: capacitor/ios/App
         run: |
           select=-only-testing:AppTests
           case "$ONLY_TESTING" in "") ;; AppTests*) select="-only-testing:$ONLY_TESTING" ;; *) echo "skipped: only_testing is $ONLY_TESTING"; exit 0 ;; esac
+          python3 "$GITHUB_WORKSPACE/capacitor/ios/scripts/cf-test-page.py" 18547 &
+          page_pid=$!
+          trap 'kill "$page_pid" 2> /dev/null || true' EXIT
           xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug \
             -destination "id=${{ steps.sim.outputs.udid }},arch=$(uname -m)" -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO "$select" test > "$GITHUB_WORKSPACE/logs/xcodebuild-test.log" 2>&1 \
@@ -599,8 +603,9 @@ jobs:
           [ "$status" = 0 ] || exit $status
           grep -q 'cf route: other site native, clearance sent: true' "$RUNNER_TEMP/cf-diagnostics.txt" \
             || { echo "::error::app.log has no route line for the request sent with the check's cookie"; exit 1; }
-          grep -qE 'cf answer: other site [0-9]+, .*protocol: http/1\.1, clearance sent: true, clearance from sheet: true' "$RUNNER_TEMP/cf-diagnostics.txt" \
-            || { echo "::error::app.log has no answer line with the protocol and the sheet's cookie"; exit 1; }
+          # After the check the page's own content comes from the hidden browser page (BrowserFetch)
+          grep -qE 'cf answer: other site 200, .*clearance sent: true, clearance from sheet: true, via: browser' "$RUNNER_TEMP/cf-diagnostics.txt" \
+            || { echo "::error::app.log has no 200 answer from the hidden browser page with the sheet's cookie"; exit 1; }
           # The test has ended and stopped the app; start it again to ask its backend
           xcrun simctl launch "$UDID" app.strawverse.ios > /dev/null
           end=$((SECONDS + 120))

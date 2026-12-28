@@ -164,7 +164,9 @@ struct VerificationQueue<Waiter> {
 /// for the URL and its referer under the request's own Cookie header (but Cloudflare's own cookies: the sheet's win),
 /// Set-Cookie back into the sheet's store, 30 s, at most 5 redirects, at most 30 MB, the body as base64. The answer
 /// also has the HTTP protocol used and whether the cf_clearance sent was the sheet's (`clearanceFromSheet`), for
-/// main.js's log. Logs events and status codes only.
+/// main.js's log. A host with a cf_clearance in the sheet's store goes through `browser` instead (BrowserFetch: the
+/// engine that passed the check), URLSession when the browser could not send it; `via` says which. Logs events and
+/// status codes only.
 final class NativeRequests {
     struct Cookies {
         var all: () async -> [HTTPCookie]
@@ -191,14 +193,17 @@ final class NativeRequests {
     private let cookies: Cookies
     private let userAgent: () async -> String
     private let session: URLSession
+    private let browser: BrowserFetch?
     private let lock = NSLock()
     private var running: [String: Task<Answer, Error>] = [:]
 
     private struct Answer: @unchecked Sendable { let value: [String: Any] }
 
-    init(cookies: Cookies, userAgent: @escaping () async -> String, protocolClasses: [AnyClass]? = nil) {
+    init(cookies: Cookies, userAgent: @escaping () async -> String, protocolClasses: [AnyClass]? = nil,
+         browser: BrowserFetch? = nil) {
         self.cookies = cookies
         self.userAgent = userAgent
+        self.browser = browser
         let configuration = URLSessionConfiguration.ephemeral
         // Cookies come from the sheet's store alone
         configuration.httpCookieStorage = nil
@@ -246,14 +251,34 @@ final class NativeRequests {
         request.httpMethod = method
         var explicitCookies: String?
         var agent: String?
+        var texts: [String: String] = [:]
         for (key, value) in options["headers"] as? [String: Any] ?? [:] where !(value is NSNull) {
             let text = value as? String ?? "\(value)"
+            texts[key] = text
             switch key.lowercased() {
             case "cookie": explicitCookies = text
             case "user-agent": agent = text
             // URLSession sets these itself (and decodes the body); "_strip" and such are the backend's own notes
             case "accept-encoding", "content-length", "host", "connection": break
             default: if !key.hasPrefix("_") { request.setValue(text, forHTTPHeaderField: key) }
+            }
+        }
+        let referer = request.value(forHTTPHeaderField: "Referer").flatMap { URL(string: $0) }
+            .flatMap { ["http", "https"].contains($0.scheme?.lowercased() ?? "") ? $0 : nil }
+        let body = method != "GET" && method != "HEAD" ? Self.body(options["body"]) : nil
+        if let browser, await hasClearance(url) {
+            do {
+                let answer = try await browser.fetch(url, method: method, headers: texts, body: body, userAgent: agent,
+                                                     referer: referer)
+                NSLog("[cf] browser request answered %ld", answer.status)
+                return ["status": answer.status, "data": answer.body.base64EncodedString(), "isBase64": true,
+                        "headers": answer.headers.filter { !["content-encoding", "content-length"].contains($0.key.lowercased()) },
+                        "clearanceFromSheet": true]
+            } catch let error where error is CancellationError || error is Failure {
+                throw error
+            } catch {
+                // A cross-origin redirect, or a hidden page WebKit could not use: once more through URLSession
+                NSLog("[cf] browser request failed, sending it with URLSession")
             }
         }
         let sheetAgent: String
@@ -263,9 +288,7 @@ final class NativeRequests {
         if request.value(forHTTPHeaderField: "Accept-Language") == nil {
             request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
         }
-        if method != "GET", method != "HEAD" { request.httpBody = Self.body(options["body"]) }
-        let referer = request.value(forHTTPHeaderField: "Referer").flatMap { URL(string: $0) }
-            .flatMap { ["http", "https"].contains($0.scheme?.lowercased() ?? "") ? $0 : nil }
+        request.httpBody = body
         let hops = Hops(owner: self, explicitCookies: explicitCookies, referer: referer)
         let cookieHeader = await hops.cookieHeader(for: url)
         request.setValue(cookieHeader.isEmpty ? nil : cookieHeader, forHTTPHeaderField: "Cookie")
@@ -285,6 +308,12 @@ final class NativeRequests {
                                      "headers": headers, "clearanceFromSheet": hops.clearanceFromSheet]
         if let name = hops.networkProtocol { answer["protocol"] = name }
         return answer
+    }
+
+    /// The sheet's store has a cf_clearance `url` gets: its check passed in the sheet
+    private func hasClearance(_ url: URL) async -> Bool {
+        let all = await cookies.all()
+        return !Self.cookieString(all.filter { $0.name == "cf_clearance" }, for: url).isEmpty
     }
 
     fileprivate func keepCookies(_ response: HTTPURLResponse) async {
