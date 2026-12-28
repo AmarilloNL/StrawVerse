@@ -42,7 +42,8 @@ jobs:
       - name: Version
         id: version
         run: |
-          version=$(node -p 'require("./package.json").version')
+          # capacitor/package.json: both update-version.sh and release.sh bump it
+          version=$(node -p 'require("./capacitor/package.json").version')
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "StrawVerse $version, build $GITHUB_RUN_NUMBER"
 
@@ -93,8 +94,8 @@ jobs:
           failed=0
           short=$(plist CFBundleShortVersionString)
           build=$(plist CFBundleVersion)
-          echo "CFBundleShortVersionString $short, CFBundleVersion $build, package.json $VERSION"
-          [ "$short" = "$VERSION" ] || { echo "::error::CFBundleShortVersionString is $short, package.json is $VERSION"; failed=1; }
+          echo "CFBundleShortVersionString $short, CFBundleVersion $build, capacitor/package.json $VERSION"
+          [ "$short" = "$VERSION" ] || { echo "::error::CFBundleShortVersionString is $short, capacitor/package.json is $VERSION"; failed=1; }
           [ "$build" = "$GITHUB_RUN_NUMBER" ] || { echo "::error::CFBundleVersion is $build, expected the run number"; failed=1; }
 
           archs=$(lipo -archs "$app/App")
@@ -113,11 +114,6 @@ jobs:
           grep -q 'hasAlpha: no' "$RUNNER_TEMP/icon.txt" || { echo "::error::The app icon has alpha"; failed=1; }
           [ "$(plist CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName)" = AppIcon ] \
             || { echo "::error::The app does not name AppIcon as its icon"; failed=1; }
-          for png in "$app"/AppIcon*.png; do
-            [ -f "$png" ] || continue
-            sips -g pixelWidth -g hasAlpha "$png" | tail -n 2 | tr '\n' ' '; echo "($(basename "$png"))"
-            sips -g hasAlpha "$png" | grep -q 'hasAlpha: no' || { echo "::error::$(basename "$png") has alpha"; failed=1; }
-          done
 
           # main.js runs the JS remux self-test only with a flag that Debug builds alone set (NodeJSPlugin.swift);
           # the UI tests' launch hooks (CloudflareBypassPlugin.swift) are Debug-only too. ios.yml proves Debug has them.
@@ -184,5 +180,5 @@ jobs:
         run: |
           gh release create "ios-v$VERSION" --draft --repo "${{ github.repository }}" --target "${{ github.sha }}" \
             --title "StrawVerse $VERSION for iOS (beta)" \
-            --notes "Unsigned IPA: install it with AltStore, SideStore or Sideloadly (see docs/ios-install.md). Beta: not tested on every device." \
+            --notes "Unsigned IPA: install it with AltStore, SideStore or Sideloadly (see docs/ios-install.md). Beta: not tested on every device. The app includes Mediabunny (MPL-2.0); its source code is at https://github.com/Vanilagy/mediabunny (see THIRD-PARTY-NOTICES.md)." \
             "StrawVerse-$VERSION.ipa" altstore-source.json

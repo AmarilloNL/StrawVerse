@@ -11,6 +11,8 @@ StrawVerse for iOS is not on the App Store. It comes as an unsigned `.ipa` file 
 
 Download `StrawVerse-<version>.ipa` from the [iOS releases](https://github.com/AmarilloNL/StrawVerse/releases).
 
+The app includes Mediabunny (MPL-2.0). Its source code is at https://github.com/Vanilagy/mediabunny; see [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
+
 ## Free Apple ID limits
 
 - **3 apps at a time.** A free Apple ID can have at most 3 sideloaded apps active on a device. AltStore and SideStore count as one of them.
