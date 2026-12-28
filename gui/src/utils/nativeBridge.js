@@ -1,4 +1,4 @@
-import { createAndroidWatchTogether } from "./watchTogether/androidBridge";
+import { createAndroidWatchTogether } from "./watchTogether/androidBridge.js";
 const routeMap = {
   "get-shared-state": { path: "/api/state/history", method: "GET" },
   "set-shared-state": { path: "/api/state/history", method: "POST" },

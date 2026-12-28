@@ -74,6 +74,12 @@ final class VerificationUITests: XCTestCase {
         let shown = toast.waitForExistence(timeout: 15)
         attachScreenshot(of: app, named: "verification-still-blocked")
         XCTAssertTrue(shown, "the GUI did not show the error")
+        // The toast card starts at least 16 px (its padding) above its title, and must sit below the status bar
+        let title = app.webViews.staticTexts.matching(NSPredicate(format: "label == 'Verification'")).firstMatch
+        let statusBar = XCUIApplication(bundleIdentifier: "com.apple.springboard").statusBars.firstMatch
+        let safeTop = statusBar.exists ? statusBar.frame.maxY : 20
+        print("toast title \(title.frame), status bar bottom \(safeTop)")
+        XCTAssertGreaterThanOrEqual(title.frame.minY - 16, safeTop, "the toast sits under the status bar")
         let answer = first.result(timeout: 60)
         print("always-403 after the check: \(answer?["error"] ?? "no error")")
         XCTAssertEqual(answer?["error"] as? String, message)

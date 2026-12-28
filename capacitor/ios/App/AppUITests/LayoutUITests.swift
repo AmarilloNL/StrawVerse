@@ -51,6 +51,33 @@ final class LayoutUITests: XCTestCase {
         checkHeader(items, "Appearance scrolled")
     }
 
+    /// Settings shows no control that does nothing on iOS: Android's download notification, the FFmpeg rows
+    /// (container, remux jobs, Cast encoder, binary path) and the app update check. Downloads are in Files.
+    func testSettingsHidesAndroidRows() throws {
+        let pages: [(tab: String, shown: String, hidden: [String])] = [
+            ("general", "Save Log Files", ["Download Notifications"]),
+            ("player", "Merge Soft Subtitles",
+             ["Video Engine & FFmpeg", "Engine Diagnostics", "Download Container", "Remux Concurrency",
+              "Cast Hardware Encoder", "Custom FFmpeg Binary Path"]),
+            ("anime", "Files › StrawVerse", ["Browse"]),
+            ("about", "Version", ["Check for Updates"]),
+        ]
+        for page in pages {
+            let app = launch(view: #"{"view":"settings","params":{"tab":"\#(page.tab)"}}"#)
+            let texts = app.webViews.descendants(matching: .any)
+            let shown = texts.matching(NSPredicate(format: "label == %@", page.shown)).firstMatch
+            XCTAssertTrue(shown.waitForExistence(timeout: 300), "\(page.tab): no \(page.shown)")
+            // The page has drawn its rows; a hidden one is not in the page at all, scrolled or not
+            sleep(2)
+            attachScreenshot(of: app, named: "layout-settings-ios-\(page.tab)")
+            for label in page.hidden {
+                let count = texts.matching(NSPredicate(format: "label == %@", label)).count
+                XCTAssertEqual(count, 0, "\(page.tab): \(label) shows on iOS")
+            }
+            app.terminate()
+        }
+    }
+
     private func checkHeader(_ items: [(String, XCUIElement)], _ what: String) {
         let safeTop = safeAreaTop()
         let frames = items.map { ($0.0, $0.1.frame) }

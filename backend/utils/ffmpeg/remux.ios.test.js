@@ -178,3 +178,10 @@ test("ios remuxes one at a time, whatever the setting", async (t) => {
   );
   assert.equal(most, 1);
 });
+
+test("the status the GUI reads reports mp4 on ios, whatever the setting", async (t) => {
+  const settingsLoader = async () => ({ downloadContainer: "mkv" });
+  onIos(t, async () => ({}));
+  const status = await binary.getFfmpegDiagnostics({ settingsLoader });
+  assert.equal(status.settings.downloadContainer, "mp4");
+});

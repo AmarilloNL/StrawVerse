@@ -442,6 +442,12 @@ jobs:
           [ -n "$anime_ext" ] || fail "The app has no Anime extension folder"
           mkdir -p "$anime_ext/CITest"
           cp capacitor/ios/scripts/ci-test-extension.js "$anime_ext/CITest/citest.js"
+          # What an app kill in the middle of a download leaves (empty scratch files), next to files the start-up
+          # sweep must keep: a finished episode, its segments, a subtitle and a file of the user's
+          sweep="$docs/Anime/CI Sweep"
+          mkdir -p "$sweep/.temp_1Ep.ts" "$sweep/subs"
+          for f in .temp_1Ep.ts/0.ts 1Ep.mp4.downloading 1Ep.mp4.remux.mp4 1Ep.mp4.remux.mp4.part 2Ep.mp4.part \
+            3Ep.mp4 3Ep.ts subs/3Ep.en.srt notes.txt; do : > "$sweep/$f"; done
           # Extensions load at start
           xcrun simctl terminate "$UDID" "$bundle_id" 2> /dev/null || true
           xcrun simctl launch --stdout="$PWD/logs/app-stdout-download.log" --stderr="$PWD/logs/app-stderr-download.log" \
@@ -453,6 +459,16 @@ jobs:
           done
           echo "health: 200"
 
+          end=$((SECONDS + 60))
+          until swept=$(grep -m1 -o '\[ios\] stale sweep: .*' logs/app-stdout-download.log 2> /dev/null); do
+            [ $SECONDS -lt $end ] || fail "The start-up sweep did not run within 60 s"
+            sleep 2
+          done
+          kept=$(cd "$sweep" && find . -mindepth 1 \! -type d | sed 's#^\./##' | LC_ALL=C sort | tr '\n' ' ')
+          echo "$swept; kept: $kept"
+          [ "$kept" = "3Ep.mp4 3Ep.ts notes.txt subs/3Ep.en.srt " ] || fail "The sweep did not remove just the staging files"
+          rm -rf "$sweep"
+
           backup=no
           xattr -p com.apple.metadata:com_apple_backup_excludeItem "$docs" > /dev/null 2>&1 && backup=excluded
           echo "Documents in backup: $backup"
@@ -462,6 +478,30 @@ jobs:
           queued=$(field 'd.get("error") is False')
           echo "start the download: HTTP $status, queued $queued"
           [ "$status" = 200 ] && [ "$queued" = True ] || fail "The download API did not queue the download"
+          # The app leaves the screen while the download runs: its background task must begin, then end (the download
+          # stops, the time runs out or the app comes back). The app logs "bg-task begin" / "bg-task end" and nothing else.
+          since=$(date '+%Y-%m-%d %H:%M:%S')
+          end=$((SECONDS + 60))
+          until [ "$(curl -s --max-time 5 "$base/api/internal/download-progress" | python3 -c '
+          import json, sys; d = json.load(sys.stdin); print(d.get("epid") is not None and not d.get("isPaused"))' 2> /dev/null)" = True ]; do
+            [ $SECONDS -lt $end ] || fail "The download did not start within 60 s"
+            sleep 1
+          done
+          bg_events() {
+            xcrun simctl spawn "$UDID" log show --start "$since" --style compact \
+              --predicate 'process == "App" AND eventMessage CONTAINS "bg-task"' 2> /dev/null | grep -o 'bg-task [a-z]*' || true
+          }
+          xcrun simctl launch "$UDID" com.apple.Preferences > /dev/null
+          end=$((SECONDS + 90))
+          until bg_events | grep -q 'bg-task end'; do [ $SECONDS -lt $end ] || break; sleep 5; done
+          xcrun simctl launch "$UDID" "$bundle_id" > /dev/null
+          sleep 3
+          events=$(bg_events)
+          begins=$(echo "$events" | grep -c 'bg-task begin' || true)
+          ends=$(echo "$events" | grep -c 'bg-task end' || true)
+          echo "background task: $begins begin, $ends end"
+          [ "$begins" -ge 1 ] || fail "Leaving the screen during the download began no background task"
+          [ "$ends" = "$begins" ] || fail "A background task was not ended"
           start=$SECONDS
           while :; do
             status=$(api -X POST "$base/downloads")
@@ -735,9 +775,9 @@ jobs:
       # Node 24: the backend requires ESM-only packages (got), which Node 18 can only load from the app's bundle.
       # The pass count must match the file's tests: a load error the backend's fatal handlers swallow
       # would otherwise report ok with fewer tests.
-      - name: Backend iOS branches (remuxMedia, m3u8 proxy, HLS subtitles; with and without --jitless)
+      - name: Backend iOS branches (remuxMedia, m3u8 proxy, HLS subtitles, stale sweep; with and without --jitless)
         run: |
-          for file in backend/utils/ffmpeg/remux.ios.test.js backend/routes/kwikIv.ios.test.js backend/utils/ios/hlsSubtitles.test.js; do
+          for file in backend/utils/ffmpeg/remux.ios.test.js backend/routes/kwikIv.ios.test.js backend/utils/ios/hlsSubtitles.test.js backend/utils/ios/staleSweep.test.js; do
             expected=$(grep -cE '^test\(' "$file")
             for jit in "" --jitless; do
               node $jit --require ./backend/utils/testSetup.js --test --test-reporter=spec "$file" | tee "$RUNNER_TEMP/backend-ios.txt"
@@ -753,7 +793,7 @@ jobs:
       - name: JS remux unit tests (Node 18, --jitless)
         run: |
           node --version
-          tests="capacitor/www/nodejs-ios/js-remux.test.js capacitor/www/nodejs-ios/js-remux-worker.test.js capacitor/www/nodejs-ios/no-icu-text-decoder.test.js backend/utils/ios/hlsSubtitles.test.js"
+          tests="capacitor/www/nodejs-ios/js-remux.test.js capacitor/www/nodejs-ios/js-remux-worker.test.js capacitor/www/nodejs-ios/no-icu-text-decoder.test.js backend/utils/ios/hlsSubtitles.test.js backend/utils/ios/staleSweep.test.js"
           node --test $tests
           node --jitless --test $tests
 
