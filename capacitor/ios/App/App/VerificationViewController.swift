@@ -268,7 +268,14 @@ final class NativeRequests {
         let body = method != "GET" && method != "HEAD" ? Self.body(options["body"]) : nil
         // A script can't send another site's Referer (Kwik's AnimePahe one): those stay on URLSession
         let ownReferer = referer.map { BrowserFetch.origin($0) == BrowserFetch.origin(url) } ?? true
-        if let browser, ownReferer, await hasClearance(url) {
+        // Why it went through URLSession, in fixed words (main.js's app.log line)
+        var skipped: String
+        if browser == nil { skipped = "none" }
+        else if BrowserFetch.origin(url) == nil { skipped = "not http(s)" }
+        else if !ownReferer { skipped = "cross-origin referer" }
+        else if !(await hasClearance(url)) { skipped = "no clearance" }
+        else { skipped = "" }
+        if let browser, skipped.isEmpty {
             do {
                 let answer = try await browser.fetch(url, method: method, headers: texts, body: body, userAgent: agent,
                                                      referer: referer)
@@ -280,9 +287,12 @@ final class NativeRequests {
                 throw error
             } catch {
                 // A cross-origin redirect, or a hidden page WebKit could not use: once more through URLSession
+                let error = error as NSError
+                skipped = "failed (\(error.domain) \(error.code))"
                 NSLog("[cf] browser request failed, sending it with URLSession")
             }
         }
+        NSLog("[cf] browser path: %@", skipped)
         let sheetAgent: String
         if let agent, !agent.isEmpty { sheetAgent = agent } else { sheetAgent = await userAgent() }
         request.setValue(sheetAgent, forHTTPHeaderField: "User-Agent")
@@ -307,7 +317,8 @@ final class NativeRequests {
         }
         NSLog("[cf] native request answered %ld", http.statusCode)
         var answer: [String: Any] = ["status": http.statusCode, "data": data.base64EncodedString(), "isBase64": true,
-                                     "headers": headers, "clearanceFromSheet": hops.clearanceFromSheet, "via": "session"]
+                                     "headers": headers, "clearanceFromSheet": hops.clearanceFromSheet, "via": "session",
+                                     "browser": skipped]
         if let name = hops.networkProtocol { answer["protocol"] = name }
         return answer
     }

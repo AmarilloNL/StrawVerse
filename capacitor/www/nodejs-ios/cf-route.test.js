@@ -172,10 +172,10 @@ test("on iOS the route of a protected host's or a clearance-carrying request is 
 
 test("on iOS the app's answer is logged as status, challenge, cf-mitigated, protocol and clearance booleans only", () => {
   const config = { url: "https://animepahe.pw/api?m=release&id=secret", headers: { Cookie: "cf_clearance=SECRET; __cf_bm=B" } };
-  const answer = { status: 403, headers: { "cf-mitigated": "challenge", "cf-ray": "r" }, protocol: "h2", clearanceFromSheet: true, via: "session" };
+  const answer = { status: 403, headers: { "cf-mitigated": "challenge", "cf-ray": "r" }, protocol: "h2", clearanceFromSheet: true, via: "session", browser: "cross-origin referer" };
   assert.equal(
     answerLine(config, answer, true),
-    "[ios] cf answer: AnimePahe 403, challenge: true, cf-mitigated: true, protocol: h2, clearance sent: true, clearance from sheet: true, via: session",
+    "[ios] cf answer: AnimePahe 403, challenge: true, cf-mitigated: true, protocol: h2, clearance sent: true, clearance from sheet: true, via: session, browser: cross-origin referer",
   );
   assert.equal(
     answerLine({ url: "https://kwik.cx/f/a" }, { status: 200, headers: {}, protocol: "http/1.1", via: "browser" }, false),
@@ -186,7 +186,7 @@ test("on iOS the app's answer is logged as status, challenge, cf-mitigated, prot
     ["no clearance", "no clearance"],
     ["cross-origin referer", "cross-origin referer"],
     ["none", "none"],
-    ["failed (WKError)", "failed (WKError)"],
+    ["failed (WKErrorDomain 4)", "failed (WKErrorDomain 4)"],
     ["failed (https://x/?q=1)", "unknown"],
     [undefined, "unknown"],
   ]) {

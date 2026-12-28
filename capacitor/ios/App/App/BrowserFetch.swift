@@ -89,6 +89,14 @@ final class BrowserFetch {
             "maxBytes": NativeRequests.maxBytes,
         ]
         let view = page.view
+        // The timeout runs here, not in the page: WebKit may hold back a hidden page's timers
+        let nanoseconds = UInt64(timeout * 1_000_000_000)
+        let timer = Task { @MainActor in
+            try await Task.sleep(nanoseconds: nanoseconds)
+            view.callAsyncJavaScript("globalThis.__strawverseAborts?.[id]?.abort(\"timeout\");", arguments: ["id": id],
+                                     in: nil, in: .defaultClient, completionHandler: nil)
+        }
+        defer { timer.cancel() }
         let value: [String: Any] = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { done in
                 view.callAsyncJavaScript(Self.script, arguments: arguments, in: nil, in: .defaultClient) { result in
@@ -183,9 +191,10 @@ final class BrowserFetch {
     static let script = """
     const aborts = (globalThis.__strawverseAborts ||= {});
     const ctrl = new AbortController();
-    aborts[id] = ctrl;
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
+    const stop = { abort(why) { if (why === "timeout") timedOut = true; ctrl.abort(); } };
+    aborts[id] = stop;
+    const timer = setTimeout(() => stop.abort("timeout"), timeoutMs);
     try {
       const init = { method, headers, credentials: "include", redirect: "follow", signal: ctrl.signal };
       if (body !== null) init.body = Uint8Array.from(atob(body), (c) => c.charCodeAt(0));
