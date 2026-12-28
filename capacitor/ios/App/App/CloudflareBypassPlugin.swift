@@ -21,8 +21,9 @@ public class CloudflareBypassPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentInte
     private var playRequest = 0
     private var document: UIDocumentInteractionController?
     private var verifications = VerificationQueue<CAPPluginCall>()
+    private static let browser = BrowserFetch()
     private let requests = NativeRequests(cookies: .webView, userAgent: { await VerificationViewController.defaultUserAgent },
-                                          browser: BrowserFetch())
+                                          browser: CloudflareBypassPlugin.browser)
 
     /// Opens an episode in the native player, with the options PlayerActivity takes. A downloaded episode is
     /// the backend's `/video` route; a stream tries the episode's servers in order until one plays.
@@ -213,8 +214,12 @@ public class CloudflareBypassPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentInte
         let (calls, next) = verifications.finish()
         if let result {
             NSLog("[cf] verified: %ld cookies", result.cookies.components(separatedBy: "; ").count)
-            // The hidden page sends this host's requests with the user agent that passed (BrowserFetch)
-            if let host = url.flatMap({ URL(string: $0)?.host?.lowercased() }) { BrowserFetch.userAgents[host] = result.userAgent }
+            // The hidden page sends this host's requests with the user agent that passed, from a homepage loaded
+            // with the new cf_clearance (BrowserFetch)
+            if let host = url.flatMap({ URL(string: $0)?.host?.lowercased() }) {
+                BrowserFetch.userAgents[host] = result.userAgent
+                Self.browser.forget(host: host)
+            }
             calls.forEach { $0.resolve(["cookies": result.cookies, "userAgent": result.userAgent, "clientHints": [String: String]()]) }
         } else {
             NSLog("[cf] cancelled")

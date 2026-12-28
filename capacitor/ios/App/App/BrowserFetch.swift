@@ -3,11 +3,13 @@ import WebKit
 
 /// The backend's requests to a host whose Cloudflare check passed in the sheet, sent by the browser engine that
 /// passed it (NativeRequests): Cloudflare accepts that check's cf_clearance only from WebKit, not from URLSession.
-/// One hidden WKWebView per origin, on the sheet's cookie store, holds nothing but an empty page of our own
-/// (loadHTMLString: no request to the site) and runs only our own fetch script. A request with another site's
-/// Referer stays on URLSession (NativeRequests): a script can only send its own origin's. The site's pages are never
-/// loaded, shown, clicked, scripted or submitted: every navigation but our own empty page is cancelled, and a
-/// challenge answer comes back as it is, for the sheet to show to the user.
+/// One hidden WKWebView per origin, on the sheet's cookie store, loads the site's homepage (Cloudflare wants the
+/// request to come from a real page of the site whose own scripts ran, as the desktop app's hidden window does) and
+/// then runs only our own fetch script, in our own script world. A request with another site's Referer stays on
+/// URLSession (NativeRequests): a script can only send its own origin's. The hidden view never runs a challenge: a
+/// challenge answer to the homepage is cancelled before it renders, and every request for that page answers as a
+/// challenge, for the sheet to show to the user. It is never shown, clicked, filled in or submitted; any navigation
+/// but the homepage load (and its same-origin redirects) and the page's non-challenge frames is cancelled.
 final class BrowserFetch {
     struct Answer {
         let status: Int
@@ -18,10 +20,22 @@ final class BrowserFetch {
     /// The hidden page could not be used (it did not load, or WebKit ended it); URLSession sends the request instead
     struct Unavailable: Error {}
 
+    /// The answer to every request of a page whose homepage load was a challenge: the sheet's cue (main.js)
+    static let challenge = Answer(status: 403, headers: ["cf-mitigated": "challenge"], body: Data())
+
+    /// Images, media and fonts stay unloaded; the page's scripts load
+    @MainActor private static let blocking: Task<WKContentRuleList?, Never> = Task { @MainActor in
+        let rules = #"[{"trigger":{"url-filter":".*","resource-type":["image","media","font"]},"action":{"type":"block"}}]"#
+        return await withCheckedContinuation { done in
+            WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "strawverse-hidden-page",
+                                                                    encodedContentRuleList: rules) { list, _ in
+                done.resume(returning: list)
+            }
+        }
+    }
+
     /// The user agent the sheet passed its check with, per host (CloudflareBypassPlugin.finishVerification)
     @MainActor static var userAgents: [String: String] = [:]
-
-    static let emptyPage = "<!doctype html><meta charset=utf-8>"
 
     /// Headers WebKit sets itself or refuses from a script; cookies come from the store
     static let browserHeaders: Set<String> = ["cookie", "user-agent", "accept-encoding", "host", "connection",
@@ -30,7 +44,7 @@ final class BrowserFetch {
     private let timeout: TimeInterval
     private let idleTimeout: TimeInterval
     @MainActor private var pages: [String: Page] = [:]
-    /// Every navigation a hidden page allowed (its own empty page only) or cancelled
+    /// Every navigation a hidden page allowed (its homepage load, redirects and frames) or cancelled
     @MainActor private(set) var allowedNavigations = 0
     @MainActor private(set) var cancelledNavigations = 0
 
@@ -65,7 +79,7 @@ final class BrowserFetch {
         } else {
             agent = VerificationViewController.defaultUserAgent
         }
-        let page = try await self.page(origin, userAgent: agent)
+        guard let page = try await self.page(origin, userAgent: agent) else { return Self.challenge }
         page.running += 1
         page.idle?.cancel()
         defer {
@@ -128,7 +142,16 @@ final class BrowserFetch {
         Self.origin(url).flatMap { pages[$0.absoluteString]?.view }
     }
 
-    @MainActor private func page(_ origin: URL, userAgent: String) async throws -> Page {
+    /// The hidden views of `host`, dropped once its check passed in the sheet: the next request loads the homepage
+    /// with the new cf_clearance
+    @MainActor func forget(host: String) {
+        for (key, page) in pages where URL(string: key)?.host == host.lowercased() {
+            drop(page, origin: page.origin)
+        }
+    }
+
+    /// `origin`'s loaded page; nil when its homepage load was a challenge (that page is dropped)
+    @MainActor private func page(_ origin: URL, userAgent: String) async throws -> Page? {
         let key = origin.absoluteString
         let page: Page
         if let existing = pages[key] {
@@ -137,6 +160,9 @@ final class BrowserFetch {
         } else {
             let configuration = WKWebViewConfiguration()
             configuration.websiteDataStore = .default()
+            configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+            if let blocking = await Self.blocking.value { configuration.userContentController.add(blocking) }
+            if let existing = pages[key] { return try await ready(existing, origin: origin) }
             let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: configuration)
             view.customUserAgent = userAgent
             // In the app's window, so WebKit doesn't throttle it as a page out of sight, yet never visible,
@@ -145,17 +171,22 @@ final class BrowserFetch {
             view.isUserInteractionEnabled = false
             view.accessibilityElementsHidden = true
             Self.keyWindow()?.addSubview(view)
-            page = Page(view: view, origin: origin, owner: self)
+            page = Page(view: view, origin: origin, owner: self, timeout: NativeRequests.timeout)
             pages[key] = page
             page.start()
         }
+        return try await ready(page, origin: origin)
+    }
+
+    @MainActor private func ready(_ page: Page, origin: URL) async throws -> Page? {
         do {
-            try await page.ready()
+            if try await page.ready() { return page }
+            drop(page, origin: origin)
+            return nil
         } catch {
             drop(page, origin: origin)
             throw error
         }
-        return page
     }
 
     @MainActor private func scheduleIdle(_ page: Page, origin: URL) {
@@ -170,6 +201,7 @@ final class BrowserFetch {
     @MainActor fileprivate func drop(_ page: Page, origin: URL) {
         guard pages[origin.absoluteString] === page else { return }
         pages[origin.absoluteString] = nil
+        page.close()
         page.view.stopLoading()
         page.view.navigationDelegate = nil
         page.view.removeFromSuperview()
@@ -229,76 +261,128 @@ final class BrowserFetch {
     }
     """
 
-    /// One origin's hidden view: our empty page, and every other navigation cancelled
+    /// One origin's hidden view: the homepage, stopped before it renders when it is a challenge
     fileprivate final class Page: NSObject, WKNavigationDelegate {
+        private enum State { case loading, loaded, challenged, failed }
         let view: WKWebView
+        let origin: URL
         var running = 0
         var idle: Task<Void, Never>?
-        private let origin: URL
         private weak var owner: BrowserFetch?
+        private let timeout: TimeInterval
         private var navigation: WKNavigation?
-        private var pageAllowed = false
-        private var loaded = false
-        private var failed = false
-        private var waiting: [CheckedContinuation<Void, Error>] = []
+        private var timer: Task<Void, Never>?
+        private var state = State.loading
+        private var waiting: [CheckedContinuation<Bool, Error>] = []
 
-        init(view: WKWebView, origin: URL, owner: BrowserFetch) {
+        init(view: WKWebView, origin: URL, owner: BrowserFetch, timeout: TimeInterval) {
             self.view = view
             self.origin = origin
             self.owner = owner
+            self.timeout = timeout
             super.init()
             view.navigationDelegate = self
         }
 
         func start() {
-            navigation = view.loadHTMLString(BrowserFetch.emptyPage, baseURL: origin)
+            navigation = view.load(URLRequest(url: origin, timeoutInterval: timeout))
+            let nanoseconds = UInt64(timeout * 1_000_000_000)
+            timer = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: nanoseconds)
+                guard let self, !Task.isCancelled, self.state == .loading else { return }
+                NSLog("[cf] hidden page: failed (timeout)")
+                self.view.stopLoading()
+                self.settle(.failed)
+            }
         }
 
-        func ready() async throws {
-            if loaded { return }
-            if failed { throw Unavailable() }
-            try await withCheckedThrowingContinuation { waiting.append($0) }
+        /// True once the homepage loaded, false when it was a challenge; throws when it did not load
+        func ready() async throws -> Bool {
+            switch state {
+            case .loaded: return true
+            case .challenged: return false
+            case .failed: throw Unavailable()
+            case .loading: return try await withCheckedThrowingContinuation { waiting.append($0) }
+            }
         }
 
-        private func settle(_ ok: Bool) {
-            if ok { loaded = true } else { failed = true }
+        private func settle(_ next: State) {
+            guard state == .loading else { return }
+            state = next
+            timer?.cancel()
             let done = waiting
             waiting = []
-            done.forEach { ok ? $0.resume() : $0.resume(throwing: Unavailable()) }
+            done.forEach { next == .failed ? $0.resume(throwing: Unavailable()) : $0.resume(returning: next == .loaded) }
+        }
+
+        /// Dropped: a request still waiting for the load goes through URLSession
+        func close() {
+            settle(.failed)
+        }
+
+        static func isChallenge(_ url: URL?) -> Bool {
+            url?.host?.lowercased() == "challenges.cloudflare.com" || url?.path.hasPrefix("/cdn-cgi/challenge-platform") == true
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async
             -> WKNavigationActionPolicy {
-            // Our empty page alone: loadHTMLString's navigation to the origin, once, before it loaded
-            let url = navigationAction.request.url?.absoluteString
-            let own = !pageAllowed && !loaded && navigationAction.targetFrame?.isMainFrame != false
-                && (url == origin.absoluteString || url == "about:blank")
-            if own { pageAllowed = true }
-            owner?.counted(allowed: own)
-            if !own { NSLog("[cf] hidden page cancelled a navigation") }
-            return own ? .allow : .cancel
+            let url = navigationAction.request.url
+            let allowed: Bool
+            if let frame = navigationAction.targetFrame, !frame.isMainFrame {
+                // The page's own frames, never a challenge widget
+                allowed = !Self.isChallenge(url)
+            } else if navigationAction.targetFrame == nil {
+                allowed = false // a new window
+            } else {
+                // The homepage load and its same-origin redirects, while it loads
+                allowed = state == .loading && url.flatMap(BrowserFetch.origin) == origin && !Self.isChallenge(url)
+            }
+            owner?.counted(allowed: allowed)
+            if !allowed { NSLog("[cf] hidden page: navigation cancelled") }
+            return allowed ? .allow : .cancel
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async
+            -> WKNavigationResponsePolicy {
+            let http = navigationResponse.response as? HTTPURLResponse
+            let challenge = [403, 429, 503].contains(http?.statusCode ?? 0)
+                || http?.value(forHTTPHeaderField: "cf-mitigated") != nil || Self.isChallenge(navigationResponse.response.url)
+            guard challenge else { return .allow }
+            if navigationResponse.isForMainFrame, state == .loading {
+                NSLog("[cf] hidden page: challenge stopped")
+                settle(.challenged)
+            }
+            return .cancel
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            guard navigation === self.navigation, !loaded else { return }
-            settle(true)
+            guard navigation === self.navigation, state == .loading else { return }
+            NSLog("[cf] hidden page: loaded")
+            settle(.loaded)
             #if DEBUG
-            // Debug builds (VerificationUITests): one navigation to the site, which the policy above must cancel
-            _ = view.load(URLRequest(url: origin))
+            // Debug builds (VerificationUITests): one navigation to another origin, which the policy above must cancel
+            _ = view.load(URLRequest(url: URL(string: "https://cross-origin.invalid/")!))
             #endif
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            if navigation === self.navigation, !loaded { settle(false) }
+            failed(navigation, error)
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            if navigation === self.navigation, !loaded { settle(false) }
+            failed(navigation, error)
+        }
+
+        private func failed(_ navigation: WKNavigation!, _ error: Error) {
+            guard navigation === self.navigation, state == .loading else { return }
+            let error = error as NSError
+            NSLog("[cf] hidden page: failed (%@ %ld)", error.domain, error.code)
+            settle(.failed)
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            NSLog("[cf] hidden page ended")
-            if !loaded { settle(false) }
+            NSLog("[cf] hidden page: failed (ended)")
+            settle(.failed)
             owner?.drop(self, origin: origin)
         }
     }
