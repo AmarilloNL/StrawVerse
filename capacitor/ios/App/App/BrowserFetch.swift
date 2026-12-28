@@ -266,11 +266,17 @@ final class BrowserFetch {
                 && (url == origin.absoluteString || url == "about:blank")
             if own { pageAllowed = true }
             owner?.counted(allowed: own)
+            if !own { NSLog("[cf] hidden page cancelled a navigation") }
             return own ? .allow : .cancel
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            if navigation === self.navigation, !loaded { settle(true) }
+            guard navigation === self.navigation, !loaded else { return }
+            settle(true)
+            #if DEBUG
+            // Debug builds (VerificationUITests): one navigation to the site, which the policy above must cancel
+            _ = view.load(URLRequest(url: origin))
+            #endif
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
