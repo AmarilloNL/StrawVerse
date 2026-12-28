@@ -3,7 +3,9 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 
 const fs = require("node:fs");
-const { iosRoute, createVerificationGuard, afterNativeFailure } = require(path.join(__dirname, "cf-route.js"));
+const { iosRoute, iosDecision, routeLine, answerLine, createVerificationGuard, afterNativeFailure } = require(
+  path.join(__dirname, "cf-route.js"),
+);
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform");
 function on(name, fn) {
@@ -140,4 +142,49 @@ test("on iOS the native-request timeout messages carry no URL", () => {
   const bridge = fs.readFileSync(path.join(root, "gui/src/utils/nativeBridge.js"), "utf8");
   assert.match(main, /isIOS\s*\?\s*"Native request timeout"\s*:\s*`Native request timeout for \$\{config\.url\}`/);
   assert.match(bridge, /getPlatform\?\.\(\) === "ios"\s*\?\s*"Native request timeout"\s*:\s*`Native request timeout for \$\{data\.url\}`/);
+});
+
+test("on iOS the route of a protected host's or a clearance-carrying request is logged with its reason, without its URL", () => {
+  on("ios", () => {
+    const search = "https://animepahe.pw/api?m=search&q=secret";
+    const line = (config, ctx = attached) => routeLine(config, iosDecision(config, ctx));
+    assert.equal(line({ url: search }), "[ios] cf route: AnimePahe native, clearance sent: false");
+    assert.equal(
+      line({ url: search, headers: { Cookie: "a=1; cf_clearance=SECRET" } }),
+      "[ios] cf route: AnimePahe native, clearance sent: true",
+    );
+    assert.equal(line({ url: "https://kwik.cx/e/a", responseType: "stream" }), "[ios] cf route: Kwik node (stream), clearance sent: false");
+    assert.equal(line({ url: search, strawverseDirectHttp: true }), "[ios] cf route: AnimePahe node (direct), clearance sent: false");
+    assert.equal(line({ url: search }, { bridgeAttached: true, background: true }), "[ios] cf route: AnimePahe node (background), clearance sent: false");
+    assert.equal(line({ url: search }, { bridgeAttached: false, background: false }), "[ios] cf route: AnimePahe node (no page), clearance sent: false");
+    assert.equal(
+      line({ url: "http://127.0.0.1:18547/protected?x=1", headers: { cookie: "cf_clearance=SECRET" } }),
+      "[ios] cf route: other site native, clearance sent: true",
+    );
+    // Other hosts' requests are not logged
+    assert.equal(line({ url: "https://api.github.com/repos/x/y" }), null);
+    assert.equal(line({ url: "https://anikoto.tv/", responseType: "stream" }), null);
+    assert.deepEqual(iosDecision({ url: "https://api.github.com/" }, attached), { route: "node", reason: "other host" });
+    assert.deepEqual(iosDecision({ url: search }, attached), { route: "native", reason: null });
+  });
+  on("android", () => assert.equal(iosDecision({ url: "https://animepahe.pw/" }, attached), null));
+});
+
+test("on iOS the app's answer is logged as status, challenge, cf-mitigated, protocol and clearance booleans only", () => {
+  const config = { url: "https://animepahe.pw/api?m=release&id=secret", headers: { Cookie: "cf_clearance=SECRET; __cf_bm=B" } };
+  const answer = { status: 403, headers: { "cf-mitigated": "challenge", "cf-ray": "r" }, protocol: "h2", clearanceFromSheet: true };
+  assert.equal(
+    answerLine(config, answer, true),
+    "[ios] cf answer: AnimePahe 403, challenge: true, cf-mitigated: true, protocol: h2, clearance sent: true, clearance from sheet: true",
+  );
+  assert.equal(
+    answerLine({ url: "https://kwik.cx/f/a" }, { status: 200, headers: {}, protocol: "http/1.1" }, false),
+    "[ios] cf answer: Kwik 200, challenge: false, cf-mitigated: false, protocol: http/1.1, clearance sent: false, clearance from sheet: false",
+  );
+  // An app without protocol, or an odd one: no value of the app's goes into the log unchecked
+  for (const protocol of [undefined, "", "h2; secret=1", "x".repeat(40)]) {
+    assert.match(answerLine(config, { status: 200, headers: {}, protocol }, false), /, protocol: unknown, /);
+  }
+  assert.match(answerLine(config, { status: "200 OK", headers: {} }, false), /^\[ios\] cf answer: AnimePahe 0, /);
+  assert.match(answerLine(config, { status: 200, headers: {}, clearanceFromSheet: "yes" }, false), /clearance from sheet: false$/);
 });
