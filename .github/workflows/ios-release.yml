@@ -10,8 +10,6 @@ on:
         type: choice
         options: [none, draft]
         default: none
-  push:
-    branches: [ios-t5]
 
 defaults:
   run:
