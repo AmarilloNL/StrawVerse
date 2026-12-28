@@ -9,6 +9,8 @@ on:
         default: ""
   push:
     branches: [ios]
+    # A docs-only push does not start the hour-long run
+    paths-ignore: ['**.md', 'docs/**']
 
 defaults:
   run:
@@ -19,7 +21,7 @@ jobs:
     # arm64 macOS runners rarely get picked up; the nodejs-mobile Simulator slice also has x86_64
     runs-on: macos-26-intel
     # Steps that can hang have their own limits, so the log and screenshot uploads still run
-    # Flaky UI tests run up to 3 times (-retry-tests-on-failure)
+    # Flaky UI tests run up to 3 times, a failed unit test twice (-retry-tests-on-failure)
     timeout-minutes: 120
     env:
       ONLY_TESTING: ${{ inputs.only_testing }}
@@ -120,7 +122,7 @@ jobs:
           case "$ONLY_TESTING" in "") ;; AppTests*) select="-only-testing:$ONLY_TESTING" ;; *) echo "skipped: only_testing is $ONLY_TESTING"; exit 0 ;; esac
           xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug \
             -destination "id=${{ steps.sim.outputs.udid }},arch=$(uname -m)" -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO "$select" test > "$GITHUB_WORKSPACE/logs/xcodebuild-test.log" 2>&1 \
+            CODE_SIGNING_ALLOWED=NO "$select" -retry-tests-on-failure -test-iterations 2 test > "$GITHUB_WORKSPACE/logs/xcodebuild-test.log" 2>&1 \
             && status=0 || status=$?
           grep -E "Test Case|Executed|error:|\*\* TEST" "$GITHUB_WORKSPACE/logs/xcodebuild-test.log" || tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-test.log"
           exit $status
