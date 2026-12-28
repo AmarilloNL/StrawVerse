@@ -282,7 +282,7 @@ final class CloudflareBypassPluginTests: XCTestCase {
     }
 
     // The sheet's cookies for the request's host (and its referer's, as on Android), the request's own Cookie
-    // header over them, and the sheet's user agent
+    // header over them but for Cloudflare's own cookies, and the sheet's user agent
     func testNativeRequestSendsTheSheetCookiesAndUserAgent() async throws {
         let cookies = CookieJar([cookie("cf_clearance", "site.test", "sheet"), cookie("__cf_bm", ".site.test", "bm"),
                                  cookie("other", "other.test", "no"), cookie("ref", "ref.test", "r"),
@@ -295,7 +295,7 @@ final class CloudflareBypassPluginTests: XCTestCase {
                                                           "Referer": "http://ref.test/", "_strip": ["referer"]]])
         var seen = try XCTUnwrap(StubProtocol.requests.last)
         XCTAssertEqual(seen.url?.absoluteString, "http://site.test/a?b=1")
-        XCTAssertEqual(seen.value(forHTTPHeaderField: "Cookie"), "ref=r; cf_clearance=node; __cf_bm=bm; mine=1")
+        XCTAssertEqual(seen.value(forHTTPHeaderField: "Cookie"), "ref=r; cf_clearance=sheet; __cf_bm=bm; mine=1")
         XCTAssertEqual(seen.value(forHTTPHeaderField: "User-Agent"), "Sheet UA")
         XCTAssertEqual(seen.value(forHTTPHeaderField: "Referer"), "http://ref.test/")
         XCTAssertEqual(seen.value(forHTTPHeaderField: "Accept"), "*/*")
@@ -311,6 +311,32 @@ final class CloudflareBypassPluginTests: XCTestCase {
         XCTAssertEqual(seen.value(forHTTPHeaderField: "User-Agent"), "Saved UA")
         XCTAssertEqual(seen.value(forHTTPHeaderField: "Cookie"), "cf_clearance=sheet; __cf_bm=bm; secure=s")
         XCTAssertEqual(StubProtocol.bodies.last, "x=1")
+    }
+
+    // Cloudflare's own cookies (cf_clearance, __cf_bm, cf_chl_*, __cflb): the sheet store's current one for the URL
+    // wins over the request's (Node's may be older); other names, and Cloudflare ones the store has none of for the
+    // URL, keep the request's. The answer says whether the cf_clearance sent was the store's, never which.
+    func testNativeRequestSendsTheSheetsCloudflareCookies() async throws {
+        let cookies = CookieJar([cookie("__cf_bm", "ref.test", "ref-bm"), cookie("cf_clearance", "site.test", "sheet"),
+                                 cookie("__cf_bm", ".site.test", "bm"), cookie("cf_chl_rc_m", "site.test", "chl"),
+                                 cookie("__cflb", "site.test", "lb"), cookie("mine", "site.test", "sheet-mine")])
+        let requests = NativeRequests(cookies: cookies.store, userAgent: { "UA" }, protocolClasses: [StubProtocol.self])
+        StubProtocol.answer { _ in (200, [:], Data()) }
+
+        var answer = try await requests.send(id: "1", ["url": "https://site.test/a", "headers": [
+            "Cookie": "mine=node; cf_clearance=node; __cf_bm=node; cf_chl_rc_m=node; __cflb=node; cf_chl_other=node",
+            "Referer": "https://ref.test/"]])
+        XCTAssertEqual(StubProtocol.requests.last?.value(forHTTPHeaderField: "Cookie"),
+                       "__cf_bm=bm; cf_clearance=sheet; cf_chl_rc_m=chl; __cflb=lb; mine=node; cf_chl_other=node")
+        XCTAssertEqual(answer["clearanceFromSheet"] as? Bool, true)
+
+        // The store has no cf_clearance for this host: the request's own goes out, and it is not the sheet's
+        answer = try await requests.send(id: "2", ["url": "https://other.test/", "headers": ["Cookie": "cf_clearance=node"]])
+        XCTAssertEqual(StubProtocol.requests.last?.value(forHTTPHeaderField: "Cookie"), "cf_clearance=node")
+        XCTAssertEqual(answer["clearanceFromSheet"] as? Bool, false)
+        answer = try await requests.send(id: "3", ["url": "https://other.test/"])
+        XCTAssertNil(StubProtocol.requests.last?.value(forHTTPHeaderField: "Cookie"))
+        XCTAssertEqual(answer["clearanceFromSheet"] as? Bool, false)
     }
 
     // Android's answer: status, headers and the body as base64; Set-Cookie goes back into the sheet's store
