@@ -67,6 +67,48 @@ final class VerificationUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(hits["root"] ?? 0, 1, "the hidden browser page did not load the homepage")
         XCTAssertGreaterThanOrEqual(hits["page_script_ran"] ?? 0, 1, "the homepage's script did not run")
         XCTAssertEqual(hits["challenge_ran"], 0, "a challenge page's script ran")
+        XCTAssertEqual(hits["turnstile"], 0, "the homepage's Turnstile script was not blocked")
+
+        // A request the page answers slowly: the backend's bridge timeout (10 s) cancels it in the app, which ends it
+        // at once (the CI step checks the app's log), and the backend then sends it itself
+        let started = Date()
+        let slow = Probe(backend, page + "/slow?ms=15000").result(timeout: 90)
+        print("slow after the check: status \(slow?["status"] ?? "none"), through the app \(slow?["native"] ?? "none"), "
+              + "\(Int(Date().timeIntervalSince(started))) s")
+        XCTAssertEqual(slow?["status"] as? Int, 200, "the slow request got no answer: \(slow?["error"] ?? "")")
+        XCTAssertEqual(slow?["native"] as? Bool, false, "the slow request was not ended in the app")
+    }
+
+    // The site no longer takes the stored cf_clearance (as Cloudflare drops an old one): a fresh app's hidden page
+    // loads the homepage with it, gets the challenge and stops it before it runs; the request answers as a challenge,
+    // which opens the user's sheet, and after that check the request goes through the hidden page.
+    func testWhenTheClearanceIsStaleTheHiddenPageStopsTheChallenge() throws {
+        var app = launchAndResetThePage()
+        var request = Probe(backend, page + "/protected")
+        XCTAssertTrue(app.navigationBars["Verification"].waitForExistence(timeout: 60), "the first challenge did not open the sheet")
+        XCTAssertTrue(waitUntilGone(app.navigationBars["Verification"], timeout: 60), "the sheet did not close after the first check")
+        XCTAssertEqual(request.result(timeout: 60)?["status"] as? Int, 200, "the first check did not get the content")
+        // The store writes the new cookie to disk
+        sleep(3)
+
+        // A fresh app, with no hidden page and no recent check; the page forgets the cookie (launchAndResetThePage)
+        app = launchAndResetThePage()
+        request = Probe(backend, page + "/protected")
+        let sheet = app.navigationBars["Verification"]
+        let shown = sheet.waitForExistence(timeout: 60)
+        attachScreenshot(of: app, named: "verification-stale-clearance")
+        XCTAssertTrue(shown, "the stopped challenge did not open the sheet")
+        XCTAssertTrue(waitUntilGone(sheet, timeout: 60), "the sheet did not close after the check")
+        let answer = request.result(timeout: 60)
+        let hits = stats()
+        print("stale clearance: status \(answer?["status"] ?? "none"), through the app \(answer?["native"] ?? "none"), "
+              + "/ \(hits["root"] ?? -1), challenge script \(hits["challenge_ran"] ?? -1), "
+              + "homepage script \(hits["page_script_ran"] ?? -1)")
+        XCTAssertEqual(answer?["status"] as? Int, 200, "the request after the check did not get the content: \(answer?["error"] ?? "")")
+        XCTAssertEqual(answer?["native"] as? Bool, true)
+        XCTAssertEqual(hits["challenge_ran"], 0, "the challenge page's script ran in the hidden page")
+        XCTAssertGreaterThanOrEqual(hits["root"] ?? 0, 2, "the hidden page did not load the homepage with the stale cookie, then the new one")
+        XCTAssertGreaterThanOrEqual(hits["page_script_ran"] ?? 0, 1)
     }
 
     // An endpoint that stays challenged after its check opens the sheet once, then fails with a clear error the GUI

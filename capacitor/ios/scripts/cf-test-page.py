@@ -13,7 +13,10 @@
 # /bytes?status=N  bytes 0-255 with status N and a cf-mitigated header
 # /cookies         the Cookie header it got, as the body; sets browser_set=1
 # /slow?ms=N       answers after N ms
-# /stats           {"root", "challenge_ran", "page_script_ran": how often each was asked for}
+# /stats           {"root", "challenge_ran", "page_script_ran", "turnstile": how often each was asked for}
+# POST /slow-root?ms=N  / answers after N ms from now on (0: at once; /reset too)
+# Any request for the host challenges.cloudflare.com (which ios.yml points at 127.0.0.1, never at Cloudflare) counts
+# as "turnstile": the homepage asks for a Turnstile script there, which the hidden browser page must block.
 import http.cookies
 import http.server
 import json
@@ -26,8 +29,9 @@ import urllib.parse
 PAGE = b"""<!doctype html><meta name="viewport" content="width=device-width">
 <title>Check</title><form method="post" action="/pass"><button type="submit">Pass the check</button></form>
 <script src="/challenge-ran"></script>"""
-HOME = b"""<!doctype html><meta name="viewport" content="width=device-width"><title>Home</title><p>Home</p>
-<script src="/page-script-ran"></script>"""
+HOME = ("""<!doctype html><meta name="viewport" content="width=device-width"><title>Home</title><p>Home</p>
+<script src="/page-script-ran"></script>
+<script src="http://challenges.cloudflare.com:%s/turnstile/v0/api.js"></script>""" % sys.argv[1]).encode()
 PASSED = b"""<!doctype html><meta name="viewport" content="width=device-width"><title>Passed</title><p>Passed</p>"""
 CHALLENGE = b"""<!doctype html><meta name="viewport" content="width=device-width">
 <title>Just a moment...</title><p>Checking your browser</p><form method="post" action="/pass"></form>
@@ -36,7 +40,8 @@ PROTECTED = b"Protected content"
 
 # cf_clearance value -> {"agent": the user agent that passed the check, "scripts": the homepage's script ran since}
 issued = {}
-hits = {"root": 0, "challenge_ran": 0, "page_script_ran": 0}
+hits = {"root": 0, "challenge_ran": 0, "page_script_ran": 0, "turnstile": 0}
+slow_root = {"ms": 0}
 lock = threading.Lock()
 
 
@@ -67,6 +72,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return entry if entry and entry["agent"] == self.headers.get("User-Agent", "") else None
 
     def do_GET(self):
+        if self.headers.get("Host", "").split(":")[0].lower() == "challenges.cloudflare.com":
+            with lock:
+                hits["turnstile"] += 1
+            return self.answer(b"", content_type="text/javascript")
         url = urllib.parse.urlsplit(self.path)
         query = dict(urllib.parse.parse_qsl(url.query))
         if url.path == "/bytes":
@@ -99,23 +108,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if url.path == "/":
                 hits["root"] += 1
             entry = self.clearance()
+            delay = slow_root["ms"] if url.path == "/" else 0
+        time.sleep(delay / 1000)
         if entry:
             return self.answer(HOME)
         self.answer(PAGE, 403, headers=[("cf-mitigated", "challenge")])
 
     def do_POST(self):
-        if self.path == "/reset":
+        url = urllib.parse.urlsplit(self.path)
+        if url.path == "/reset":
             with lock:
                 issued.clear()
                 for name in hits:
                     hits[name] = 0
+                slow_root["ms"] = 0
+            return self.answer(b"", 204)
+        if url.path == "/slow-root":
+            with lock:
+                slow_root["ms"] = int(dict(urllib.parse.parse_qsl(url.query)).get("ms", "0"))
             return self.answer(b"", 204)
         token = secrets.token_hex(16)
         with lock:
             issued[token] = {"agent": self.headers.get("User-Agent", ""), "scripts": False}
         self.answer(PASSED, cookies=[
-            f"cf_clearance={token}; Path=/; HttpOnly",
-            f"__cf_bm={secrets.token_hex(8)}; Path=/; HttpOnly",
+            f"cf_clearance={token}; Path=/; Max-Age=3600; HttpOnly",
+            f"__cf_bm={secrets.token_hex(8)}; Path=/; Max-Age=3600; HttpOnly",
         ])
 
     def log_message(self, *args):
