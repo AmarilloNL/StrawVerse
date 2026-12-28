@@ -7,6 +7,12 @@ on:
         description: "Run only these tests (xcodebuild -only-testing, e.g. AppUITests/PlayerUITests/testPlayStreamedEpisode); empty runs everything"
         required: false
         default: ""
+      runner:
+        description: "macOS runner (macos-26 is the Apple Silicon pool, for when the Intel queue is stuck)"
+        required: false
+        type: choice
+        options: [macos-26-intel, macos-26]
+        default: macos-26-intel
   push:
     branches: [ios]
 
@@ -17,7 +23,7 @@ defaults:
 jobs:
   ios:
     # arm64 macOS runners rarely get picked up; the nodejs-mobile Simulator slice also has x86_64
-    runs-on: macos-26-intel
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     # Steps that can hang have their own limits, so the log and screenshot uploads still run
     # Flaky UI tests run up to 3 times (-retry-tests-on-failure)
     timeout-minutes: 120
