@@ -469,14 +469,16 @@ async function boot() {
       // iOS: through the app with the verification sheet's cookies, or from Node; the app gets the whole URL
       if (isIOS) {
         const url = axios.getUri(config);
-        const route = cfRoute.iosRoute(
+        const decision = cfRoute.iosDecision(
           { ...config, url },
           {
             bridgeAttached: sseClients.size > 0,
             background: !!global.__isBackgroundDownload?.(),
           },
         );
-        if (route !== "native") return defaultAdapter(config);
+        const routeLine = cfRoute.routeLine({ ...config, url }, decision);
+        if (routeLine) console.log(routeLine);
+        if (decision.route !== "native") return defaultAdapter(config);
         config.url = url;
         config.params = undefined;
       }
@@ -529,7 +531,20 @@ async function boot() {
             config: config,
             request: {},
           };
-          if (isIOS) axiosResponse.strawverseNative = true;
+          if (isIOS) {
+            axiosResponse.strawverseNative = true;
+            const answerLine = cfRoute.answerLine(
+              config,
+              {
+                status: res.status,
+                headers: parsedHeaders,
+                protocol: res.protocol,
+                clearanceFromSheet: res.clearanceFromSheet,
+              },
+              isCloudflareChallenge(axiosResponse),
+            );
+            if (answerLine) console.log(answerLine);
+          }
 
           if (res.status >= 200 && res.status < 300) {
             return axiosResponse;
@@ -1789,7 +1804,9 @@ async function boot() {
   const guiDistPath = fs.existsSync(path.join(__dirname, "gui", "dist"))
     ? path.join(__dirname, "gui", "dist")
     : path.resolve(__dirname, "../../../gui/dist");
-  appExpress.use(express.static(guiDistPath));
+  appExpress.use(
+    express.static(guiDistPath, isIOS ? require("../nodejs-ios/static-options") : undefined),
+  );
 
   const routes = require("../../../backend/routes/index");
   appExpress.use(routes);

@@ -25,19 +25,63 @@ function cookieHeader(headers) {
 }
 
 /**
- * "native" (through the app), "node" (Node's own HTTP), or null off iOS, where the platform's adapter decides as
- * before. A host takes the app when it is a protected one, or when its check passed in the sheet: the request
- * then carries that host's saved cf_clearance (proxyHeaders adds it). Streams, direct requests, background
- * downloads and a time with no page on the SSE bridge stay on Node.
+ * { route, reason }: route "native" (through the app) or "node" (Node's own HTTP), with why for "node"; null off
+ * iOS, where the platform's adapter decides as before. A host takes the app when it is a protected one, or when its
+ * check passed in the sheet: the request then carries that host's saved cf_clearance (proxyHeaders adds it).
+ * Streams, direct requests, background downloads and a time with no page on the SSE bridge stay on Node.
  */
-function iosRoute(config, { bridgeAttached, background }) {
+function iosDecision(config, { bridgeAttached, background }) {
   if (process.platform !== "ios") return null;
-  if (config.responseType === "stream" || config.strawverseDirectHttp === true || background || !bridgeAttached)
-    return "node";
+  const node = (reason) => ({ route: "node", reason });
+  if (config.responseType === "stream") return node("stream");
+  if (config.strawverseDirectHttp === true) return node("direct");
+  if (background) return node("background");
+  if (!bridgeAttached) return node("no page");
   const host = hostOf(config.url);
-  if (!host) return "node";
-  if (host.split(".").some((label) => PROTECTED.includes(label))) return "native";
-  return /(^|;)\s*cf_clearance=/.test(cookieHeader(config.headers)) ? "native" : "node";
+  if (host && (host.split(".").some((label) => PROTECTED.includes(label)) || carriesClearance(config)))
+    return { route: "native", reason: null };
+  return node("other host");
+}
+
+/** iosDecision's route alone */
+function iosRoute(config, context) {
+  return iosDecision(config, context)?.route ?? null;
+}
+
+function carriesClearance(config) {
+  return /(^|;)\s*cf_clearance=/.test(cookieHeader(config.headers));
+}
+
+// The site's name in app.log: a protected provider's (NAMES), "other site" for another host carrying a cf_clearance,
+// null for a request not logged. Never the host itself.
+function logLabel(config) {
+  const name = hostOf(config.url).split(".").find((label) => NAMES[label]);
+  if (name) return NAMES[name];
+  return carriesClearance(config) ? "other site" : null;
+}
+
+/** app.log line for iosDecision's answer (iOS diagnostics: label, route, reason, a boolean), null when not logged */
+function routeLine(config, decision) {
+  const label = decision && logLabel(config);
+  if (!label) return null;
+  const why = decision.reason ? ` (${decision.reason})` : "";
+  return `[ios] cf route: ${label} ${decision.route}${why}, clearance sent: ${carriesClearance(config)}`;
+}
+
+/**
+ * app.log line for the app's answer to a native request: its status, `challenge` (the interceptor's check), whether
+ * it had a cf-mitigated header, the HTTP protocol the app used, whether Node's request carried a cf_clearance and
+ * whether the one the app sent was the sheet's. Only numbers, booleans and a checked protocol name.
+ */
+function answerLine(config, { status, headers, protocol, clearanceFromSheet }, challenge) {
+  const label = logLabel(config);
+  if (!label) return null;
+  const name = typeof protocol === "string" && /^[a-z0-9./-]{1,12}$/i.test(protocol) ? protocol : "unknown";
+  return (
+    `[ios] cf answer: ${label} ${Number.isInteger(status) ? status : 0}, challenge: ${challenge === true}, ` +
+    `cf-mitigated: ${Object.keys(headers || {}).some((k) => k.toLowerCase() === "cf-mitigated")}, protocol: ${name}, ` +
+    `clearance sent: ${carriesClearance(config)}, clearance from sheet: ${clearanceFromSheet === true}`
+  );
 }
 
 /**
@@ -91,4 +135,12 @@ async function afterNativeFailure(nativeError, sendFromNode) {
   return sendFromNode();
 }
 
-module.exports = { iosRoute, createVerificationGuard, afterNativeFailure, cookieHeader };
+module.exports = {
+  iosRoute,
+  iosDecision,
+  routeLine,
+  answerLine,
+  createVerificationGuard,
+  afterNativeFailure,
+  cookieHeader,
+};
