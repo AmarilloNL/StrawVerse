@@ -10,6 +10,8 @@ on:
         type: choice
         options: [none, draft]
         default: none
+  push:
+    branches: [ios-t5]
 
 defaults:
   run:
@@ -164,7 +166,8 @@ jobs:
   # Only with publish: draft. The user publishes the draft by hand after the VirusTotal scan.
   draft:
     needs: build
-    if: inputs.publish == 'draft'
+    # Never on a push: only a manual run with publish: draft
+    if: github.event_name == 'workflow_dispatch' && inputs.publish == 'draft'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
