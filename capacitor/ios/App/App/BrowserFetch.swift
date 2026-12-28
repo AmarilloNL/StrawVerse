@@ -23,9 +23,12 @@ final class BrowserFetch {
     /// The answer to every request of a page whose homepage load was a challenge: the sheet's cue (main.js)
     static let challenge = Answer(status: 403, headers: ["cf-mitigated": "challenge"], body: Data())
 
-    /// Images, media and fonts stay unloaded; the page's scripts load
+    /// Images, media and fonts stay unloaded, and nothing from challenges.cloudflare.com (Turnstile) loads; the page's
+    /// own scripts load. A passive detection script on a page that is not a challenge (/cdn-cgi/challenge-platform on a
+    /// 200 page) is not a challenge; challenge pages (403/429/503/cf-mitigated) and challenge frames stay cancelled.
     @MainActor private static let blocking: Task<WKContentRuleList?, Never> = Task { @MainActor in
-        let rules = #"[{"trigger":{"url-filter":".*","resource-type":["image","media","font"]},"action":{"type":"block"}}]"#
+        let rules = #"[{"trigger":{"url-filter":".*","resource-type":["image","media","font"]},"action":{"type":"block"}},"#
+            + #"{"trigger":{"url-filter":"^https?://challenges\\.cloudflare\\.com[:/]"},"action":{"type":"block"}}]"#
         return await withCheckedContinuation { done in
             WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "strawverse-hidden-page",
                                                                     encodedContentRuleList: rules) { list, _ in
@@ -67,9 +70,52 @@ final class BrowserFetch {
 
     /// Sends one request from `url`'s origin; throws CancellationError when its task is cancelled,
     /// NativeRequests.Failure on a timeout or an answer over 30 MB, any other error when the browser could not send it.
+    /// The timeout (homepage load included) and the cancel end the request here, whether or not the page's script runs.
     @MainActor func fetch(_ url: URL, method: String, headers: [String: String], body: Data?, userAgent: String?,
                           referer: URL?) async throws -> Answer {
         guard let origin = Self.origin(url) else { throw Unavailable() }
+        let id = UUID().uuidString
+        let once = Once<Answer>()
+        let nanoseconds = UInt64(timeout * 1_000_000_000)
+        let work = Task { @MainActor in
+            do {
+                once.resume(.success(try await self.send(url, origin: origin, id: id, method: method, headers: headers,
+                                                         body: body, userAgent: userAgent, referer: referer)))
+            } catch {
+                once.resume(.failure(error))
+            }
+        }
+        let timer = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: nanoseconds)
+            guard !Task.isCancelled, once.resume(.failure(NativeRequests.Failure("Native request timeout"))) else { return }
+            NSLog("[cf] browser request ended: timeout")
+            self?.abort(id, origin: origin, why: "timeout")
+        }
+        defer {
+            timer.cancel()
+            work.cancel()
+        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { once.wait($0) }
+        } onCancel: {
+            guard once.resume(.failure(CancellationError())) else { return }
+            Task { @MainActor [weak self] in
+                NSLog("[cf] browser request ended: cancelled")
+                self?.abort(id, origin: origin, why: nil)
+            }
+        }
+    }
+
+    /// The page's script stops its fetch, if the page still runs it (best effort: the request already ended)
+    @MainActor private func abort(_ id: String, origin: URL, why: String?) {
+        guard let page = pages[origin.absoluteString], page.isLoaded else { return }
+        let reason: Any = why ?? NSNull()
+        page.view.callAsyncJavaScript("globalThis.__strawverseAborts?.[id]?.abort(why);", arguments: ["id": id, "why": reason],
+                                      in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    @MainActor private func send(_ url: URL, origin: URL, id: String, method: String, headers: [String: String],
+                                 body: Data?, userAgent: String?, referer: URL?) async throws -> Answer {
         let host = url.host?.lowercased() ?? ""
         let agent: String
         if let sheet = Self.userAgents[host], !sheet.isEmpty {
@@ -88,7 +134,6 @@ final class BrowserFetch {
         }
         try Task.checkCancellation()
 
-        let id = UUID().uuidString
         let null: Any = NSNull()
         // A script may only name its own origin as referrer
         let referrer = referer.flatMap { Self.origin($0) == origin ? $0.absoluteString : nil }
@@ -103,27 +148,10 @@ final class BrowserFetch {
             "maxBytes": NativeRequests.maxBytes,
         ]
         let view = page.view
-        // The timeout runs here, not in the page: WebKit may hold back a hidden page's timers
-        let nanoseconds = UInt64(timeout * 1_000_000_000)
-        let timer = Task { @MainActor in
-            try await Task.sleep(nanoseconds: nanoseconds)
-            view.callAsyncJavaScript("globalThis.__strawverseAborts?.[id]?.abort(\"timeout\");", arguments: ["id": id],
-                                     in: nil, in: .defaultClient, completionHandler: nil)
-        }
-        defer { timer.cancel() }
-        let value: [String: Any] = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { done in
-                view.callAsyncJavaScript(Self.script, arguments: arguments, in: nil, in: .defaultClient) { result in
-                    switch result {
-                    case .success(let answer): done.resume(returning: answer as? [String: Any] ?? [:])
-                    case .failure(let error): done.resume(throwing: error)
-                    }
-                }
-            }
-        } onCancel: {
-            Task { @MainActor in
-                view.callAsyncJavaScript("globalThis.__strawverseAborts?.[id]?.abort();", arguments: ["id": id],
-                                         in: nil, in: .defaultClient, completionHandler: nil)
+        // Ends with fetch's timeout or cancel even if the page never answers
+        let value: [String: Any] = try await Self.cancellable { done in
+            view.callAsyncJavaScript(Self.script, arguments: arguments, in: nil, in: .defaultClient) { result in
+                done(result.map { $0 as? [String: Any] ?? [:] })
             }
         }
         switch value["error"] as? String {
@@ -183,6 +211,9 @@ final class BrowserFetch {
             if try await page.ready() { return page }
             drop(page, origin: origin)
             return nil
+        } catch is CancellationError {
+            // This request only: the page goes on loading for the others
+            throw CancellationError()
         } catch {
             drop(page, origin: origin)
             throw error
@@ -261,6 +292,50 @@ final class BrowserFetch {
     }
     """
 
+    /// Awaits the answer `start` hands to its callback, or ends with CancellationError as soon as the task is cancelled,
+    /// whether or not that answer ever comes
+    @MainActor fileprivate static func cancellable<T>(_ start: (@escaping (Result<T, Error>) -> Void) -> Void) async throws -> T {
+        let once = Once<T>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { done in
+                once.wait(done)
+                start { once.resume($0) }
+            }
+        } onCancel: {
+            once.resume(.failure(CancellationError()))
+        }
+    }
+
+    /// A continuation resumed by whichever answer comes first, from any thread; later ones are dropped
+    fileprivate final class Once<T> {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<T, Error>?
+        private var early: Result<T, Error>?
+        private var resumed = false
+
+        func wait(_ continuation: CheckedContinuation<T, Error>) {
+            let early: Result<T, Error>? = lock.locked {
+                if self.early == nil { self.continuation = continuation }
+                return self.early
+            }
+            if let early { continuation.resume(with: early) }
+        }
+
+        /// False when an answer came before
+        @discardableResult func resume(_ result: Result<T, Error>) -> Bool {
+            let waiting: CheckedContinuation<T, Error>?? = lock.locked {
+                guard !resumed else { return nil }
+                resumed = true
+                if continuation == nil { early = result }
+                defer { continuation = nil }
+                return .some(continuation)
+            }
+            guard let waiting else { return false }
+            waiting?.resume(with: result)
+            return true
+        }
+    }
+
     /// One origin's hidden view: the homepage, stopped before it renders when it is a challenge
     fileprivate final class Page: NSObject, WKNavigationDelegate {
         private enum State { case loading, loaded, challenged, failed }
@@ -273,7 +348,7 @@ final class BrowserFetch {
         private var navigation: WKNavigation?
         private var timer: Task<Void, Never>?
         private var state = State.loading
-        private var waiting: [CheckedContinuation<Bool, Error>] = []
+        private var waiting: [(Result<Bool, Error>) -> Void] = []
 
         init(view: WKWebView, origin: URL, owner: BrowserFetch, timeout: TimeInterval) {
             self.view = view
@@ -302,9 +377,11 @@ final class BrowserFetch {
             case .loaded: return true
             case .challenged: return false
             case .failed: throw Unavailable()
-            case .loading: return try await withCheckedThrowingContinuation { waiting.append($0) }
+            case .loading: return try await BrowserFetch.cancellable { waiting.append($0) }
             }
         }
+
+        var isLoaded: Bool { state == .loaded }
 
         private func settle(_ next: State) {
             guard state == .loading else { return }
@@ -312,7 +389,7 @@ final class BrowserFetch {
             timer?.cancel()
             let done = waiting
             waiting = []
-            done.forEach { next == .failed ? $0.resume(throwing: Unavailable()) : $0.resume(returning: next == .loaded) }
+            done.forEach { $0(next == .failed ? .failure(Unavailable()) : .success(next == .loaded)) }
         }
 
         /// Dropped: a request still waiting for the load goes through URLSession
