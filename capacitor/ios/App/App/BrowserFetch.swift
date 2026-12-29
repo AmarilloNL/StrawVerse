@@ -27,7 +27,8 @@ final class BrowserFetch {
     /// own scripts load. A passive detection script on a page that is not a challenge (/cdn-cgi/challenge-platform on a
     /// 200 page) is not a challenge; challenge pages (403/429/503/cf-mitigated) and challenge frames stay cancelled.
     @MainActor private static let blocking: Task<WKContentRuleList?, Never> = Task { @MainActor in
-        let rules = #"[{"trigger":{"url-filter":".*","resource-type":["image","media","font"]},"action":{"type":"block"}}]"#
+        let rules = #"[{"trigger":{"url-filter":".*","resource-type":["image","media","font"]},"action":{"type":"block"}},"#
+            + #"{"trigger":{"url-filter":"^https?://challenges\\.cloudflare\\.com[:/]"},"action":{"type":"block"}}]"#
         return await withCheckedContinuation { done in
             WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "strawverse-hidden-page",
                                                                     encodedContentRuleList: rules) { list, _ in
