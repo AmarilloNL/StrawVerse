@@ -280,6 +280,13 @@ jobs:
 
           wait_health "first launch"
 
+          # The Marketplace gates extensions on this version: it must be the app's own (capacitor/www/nodejs/package.json)
+          expected=$(python3 -c 'import json; print(json.load(open("'"$GITHUB_WORKSPACE"'/capacitor/www/nodejs/package.json"))["version"])')
+          status=$(api "$base/api/version")
+          version=$(field 'd.get("version")')
+          echo "app version: HTTP $status, $version (package $expected)"
+          [ "$status" = 200 ] && [ "$version" = "$expected" ] || fail "/api/version answers $version, not the app's $expected"
+
           # anikoto: its search page answers without a Cloudflare check (pahe gets a Cloudflare challenge)
           status=$(api -X POST -d '{"args":["add","Anime","anikoto","TheYogMehta"]}' "$base/api/extensions")
           result=$(field 'd.get("result", {}).get("type")')
