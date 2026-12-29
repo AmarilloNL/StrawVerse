@@ -119,6 +119,8 @@ const axios = require("axios");
 const got = require("got");
 const PORT = 9545;
 global.PORT = PORT;
+// iOS: 127.0.0.1 only; Android: 0.0.0.0 (nodejs-ios/listen-host.js)
+const LISTEN_HOST = require("../nodejs-ios/listen-host").listenHost();
 
 const sseClients = new Set();
 let pendingBypassRequest = null;
@@ -1831,9 +1833,9 @@ async function boot() {
   const routes = require("../../../backend/routes/index");
   appExpress.use(routes);
 
-  const expressServer = appExpress.listen(PORT, "0.0.0.0", () => {
+  const expressServer = appExpress.listen(PORT, LISTEN_HOST, () => {
     logger.info(
-      `[${isIOS ? "ios" : "android"}] Express listening on port ${PORT} (0.0.0.0)`,
+      `[${isIOS ? "ios" : "android"}] Express listening on port ${PORT} (${LISTEN_HOST})`,
     );
     iosServerReady = true;
     if (channel) channel.send("server-ready", { port: PORT });
@@ -1855,7 +1857,7 @@ async function boot() {
   if (isIOS) {
     require("../nodejs-ios/keep-listening").keepListening(
       expressServer,
-      () => appExpress.listen(PORT, "0.0.0.0"),
+      () => appExpress.listen(PORT, LISTEN_HOST),
       { port: PORT },
     );
   }

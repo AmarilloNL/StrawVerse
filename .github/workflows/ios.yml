@@ -219,12 +219,15 @@ jobs:
             | awk -v id="$bundle_id" 'index($3, id) && $1 ~ /^[0-9]+$/ { print; found = 1 } END { exit !found }' \
             || { echo "::error::The app is no longer running"; exit 1; }
           [ "$listening" = yes ] || { echo "::error::The backend never logged Express listening"; exit 1; }
-          echo "--- listening sockets (all but Express on :9545 must be 127.0.0.1)"
+          echo "--- listening sockets (all must be 127.0.0.1, Express on :9545 too)"
           lsof -nP -a -c '/^App$/' -iTCP -sTCP:LISTEN | tee "$RUNNER_TEMP/listen.txt" || true
-          # NAME is the 9th column, e.g. 127.0.0.1:50956 or *:9545
-          awk 'NR > 1 && $9 ~ /^127\.0\.0\.1:/ { n++ } END { exit !n }' "$RUNNER_TEMP/listen.txt" \
+          # NAME is the 9th column, e.g. 127.0.0.1:50956
+          awk 'NR > 1 && $9 ~ /^127\.0\.0\.1:/ && $9 !~ /:9545$/ { n++ } END { exit !n }' "$RUNNER_TEMP/listen.txt" \
             || { echo "::error::The bridge is not listening on 127.0.0.1"; exit 1; }
-          open=$(awk 'NR > 1 && $9 !~ /^127\.0\.0\.1:/ && $9 !~ /:9545$/ { print $9 }' "$RUNNER_TEMP/listen.txt")
+          grep -q 'Express listening on port 9545 (127.0.0.1)' logs/app-stdout.log \
+            && awk 'NR > 1 && $9 == "127.0.0.1:9545" { n++ } END { exit !n }' "$RUNNER_TEMP/listen.txt" \
+            || { echo "::error::Express is not listening on 127.0.0.1:9545"; exit 1; }
+          open=$(awk 'NR > 1 && $9 !~ /^127\.0\.0\.1:/ { print $9 }' "$RUNNER_TEMP/listen.txt")
           [ -z "$open" ] || { echo "::error::Listening beyond loopback: $open"; exit 1; }
 
       # Its own step, so a remux failure doesn't skip the API and UI checks after it.
