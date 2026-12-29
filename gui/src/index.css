@@ -156,12 +156,18 @@ html.ios .update-progress-container {
 }
 
 /* Library card buttons: 44pt taps (Apple's minimum) around the same small circles, which sit in the boxes' top-right
-   corners, 2px apart. On cards narrower than 90pt the boxes shrink to fit half the card each (cqw: the media-card
+   corners, 2px apart. On posters narrower than 90pt the boxes shrink to fit half the poster each (cqw: the card-poster
    container), so they never reach a neighbouring card; the transparent border is the extra room. */
 html.ios .card-top-actions {
   top: 0;
   right: 0;
+  padding-right: 0;
   gap: 2px;
+}
+
+/* The boxes' borders hold the corner offset already */
+html.ios .card-top-actions > * {
+  margin-top: 0;
 }
 
 html.ios .card-top-actions .card-remove-btn,
@@ -207,6 +213,10 @@ html.ios .card-badges-container {
 
 html.ios .card-badges-container .indicator-badge {
   display: block;
+  /* The poster's 5% is a few points on a phone, too short for the text */
+  height: auto;
+  padding-block: 3px;
+  line-height: 1.15;
 }
 
 html.ios .card-badges-container .indicator-badge svg {
@@ -215,10 +225,19 @@ html.ios .card-badges-container .indicator-badge svg {
   margin-right: calc(clamp(2px, 1cqw, 4px) * 2);
 }
 
-/* Cards of 60pt and less (5 or more per row) have no room for a readable badge */
+/* The card's glass frame holds the poster, which the buttons and badges sit on, so the poster is what they fit */
+html.ios .discover-toast-image {
+  container: card-poster / inline-size;
+}
+
+/* Cards of 60pt and less (5 or more per row) have no room for a readable badge, nor for the frame's 12px padding */
 @container media-card (max-width: 60px) {
   html.ios .card-badges-container {
     display: none;
+  }
+
+  html.ios .discover-toast-surface > .liqui-glass__content {
+    padding: 2px;
   }
 }
 
