@@ -132,14 +132,18 @@ final class VerificationUITests: XCTestCase {
         XCTAssertTrue(waitUntilGone(sheet, timeout: 60), "the sheet did not close after the page passed itself")
         let toast = app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS 'still blocked after verification'")).firstMatch
         let shown = toast.waitForExistence(timeout: 15)
+        // The toast card starts at least 16 px (its padding) above its title, and must sit below the status bar.
+        // Its title is read first: the toast is gone 5 s after it shows (App.jsx), and the screenshot and the
+        // status bar query can take longer than that on the runner.
+        let title = app.webViews.staticTexts.matching(NSPredicate(format: "label == 'Verification'")).firstMatch
+        let titleFrame: CGRect? = shown && title.exists ? title.frame : nil
         attachScreenshot(of: app, named: "verification-still-blocked")
         XCTAssertTrue(shown, "the GUI did not show the error")
-        // The toast card starts at least 16 px (its padding) above its title, and must sit below the status bar
-        let title = app.webViews.staticTexts.matching(NSPredicate(format: "label == 'Verification'")).firstMatch
         let statusBar = XCUIApplication(bundleIdentifier: "com.apple.springboard").statusBars.firstMatch
         let safeTop = statusBar.exists ? statusBar.frame.maxY : 20
-        print("toast title \(title.frame), status bar bottom \(safeTop)")
-        XCTAssertGreaterThanOrEqual(title.frame.minY - 16, safeTop, "the toast sits under the status bar")
+        print("toast title \(String(describing: titleFrame)), status bar bottom \(safeTop)")
+        XCTAssertNotNil(titleFrame, "the toast has no Verification title")
+        XCTAssertGreaterThanOrEqual((titleFrame?.minY ?? 0) - 16, safeTop, "the toast sits under the status bar")
         let answer = first.result(timeout: 60)
         print("always-403 after the check: \(answer?["error"] ?? "no error")")
         XCTAssertEqual(answer?["error"] as? String, message)
