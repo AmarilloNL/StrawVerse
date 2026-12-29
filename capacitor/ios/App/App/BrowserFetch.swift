@@ -23,12 +23,29 @@ final class BrowserFetch {
     /// The answer to every request of a page whose homepage load was a challenge: the sheet's cue (main.js)
     static let challenge = Answer(status: 403, headers: ["cf-mitigated": "challenge"], body: Data())
 
-    /// Images, media and fonts stay unloaded, and nothing from challenges.cloudflare.com (Turnstile) loads; the page's
-    /// own scripts load. A passive detection script on a page that is not a challenge (/cdn-cgi/challenge-platform on a
-    /// 200 page) is not a challenge; challenge pages (403/429/503/cf-mitigated) and challenge frames stay cancelled.
+    /// Nothing from these loads in the hidden page (all resource types): Turnstile has no part in it
+    static let blockedURLs: [String] = {
+        var urls = [#"^https?://challenges\.cloudflare\.com[:/]"#]
+        #if DEBUG
+        // VerificationUITests: the runner's stand-in for Turnstile (cf-test-page.py), blocked the same way
+        urls.append(#"^http://localhost:18547/turnstile/"#)
+        #endif
+        return urls
+    }()
+
+    /// The hidden page's content rules: images, media and fonts stay unloaded, and nothing from `blockedURLs` loads; the
+    /// page's own scripts load. A passive detection script on a page that is not a challenge (/cdn-cgi/challenge-platform
+    /// on a 200 page) is not a challenge; challenge pages (403/429/503/cf-mitigated) and challenge frames stay cancelled.
+    static let ruleList: String = {
+        let media: [String: Any] = ["trigger": ["url-filter": ".*", "resource-type": ["image", "media", "font"]],
+                                    "action": ["type": "block"]]
+        let blocks = blockedURLs.map { url -> [String: Any] in ["trigger": ["url-filter": url], "action": ["type": "block"]] }
+        let rules = [media] + blocks
+        return String(decoding: (try? JSONSerialization.data(withJSONObject: rules)) ?? Data("[]".utf8), as: UTF8.self)
+    }()
+
     @MainActor private static let blocking: Task<WKContentRuleList?, Never> = Task { @MainActor in
-        let rules = #"[{"trigger":{"url-filter":".*","resource-type":["image","media","font"]},"action":{"type":"block"}},"#
-            + #"{"trigger":{"url-filter":"^https?://challenges\\.cloudflare\\.com[:/]"},"action":{"type":"block"}}]"#
+        let rules = ruleList
         return await withCheckedContinuation { done in
             WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "strawverse-hidden-page",
                                                                     encodedContentRuleList: rules) { list, _ in

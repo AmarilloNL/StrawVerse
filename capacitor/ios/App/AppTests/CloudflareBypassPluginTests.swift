@@ -399,6 +399,29 @@ final class CloudflareBypassPluginTests: XCTestCase {
 
 /// The hidden browser page (BrowserFetch) against the stand-in check page (capacitor/ios/scripts/cf-test-page.py),
 /// which the workflow serves on 127.0.0.1:18547 while these run; never a real site.
+/// The hidden page's content rules as data, without WebKit (runs where BrowserFetchTests are skipped)
+final class BrowserFetchRulesTests: XCTestCase {
+    func testTheHiddenPageBlocksEverythingFromChallengesCloudflareCom() throws {
+        let rules = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(BrowserFetch.ruleList.utf8)) as? [[String: Any]])
+        // A block of every resource type: no resource-type list
+        let filters = rules.compactMap { rule -> String? in
+            guard (rule["action"] as? [String: Any])?["type"] as? String == "block",
+                  let trigger = rule["trigger"] as? [String: Any], trigger["resource-type"] == nil else { return nil }
+            return trigger["url-filter"] as? String
+        }
+        func blocked(_ url: String) -> Bool { filters.contains { url.range(of: $0, options: .regularExpression) != nil } }
+        XCTAssertTrue(blocked("https://challenges.cloudflare.com/turnstile/v0/api.js"))
+        XCTAssertTrue(blocked("http://challenges.cloudflare.com:8080/turnstile/v0/api.js"))
+        XCTAssertTrue(blocked("https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1"))
+        XCTAssertFalse(blocked("https://challenges.cloudflare.com.example/x"))
+        XCTAssertFalse(blocked("https://animepahe.example/cdn-cgi/challenge-platform/scripts/jsd/main.js"),
+                       "a passive detection script on the site's own page is not a challenge")
+        XCTAssertFalse(blocked("http://127.0.0.1:18547/page-script-ran"))
+        // Images, media and fonts stay unloaded
+        XCTAssertTrue(rules.contains { (($0["trigger"] as? [String: Any])?["resource-type"] as? [String])?.sorted() == ["font", "image", "media"] })
+    }
+}
+
 final class BrowserFetchTests: XCTestCase {
     private let page = "http://127.0.0.1:18547"
     /// The cf_clearance the test page set for "Test UA", as the sheet's check does
