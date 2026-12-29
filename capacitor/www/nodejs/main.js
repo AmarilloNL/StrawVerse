@@ -533,6 +533,7 @@ async function boot() {
           };
           if (isIOS) {
             axiosResponse.strawverseNative = true;
+            axiosResponse.strawverseVia = res.via;
             const answerLine = cfRoute.answerLine(
               config,
               {
@@ -1398,8 +1399,9 @@ async function boot() {
     });
   }
 
-  // CI only (VerificationUITests): the backend's own GET of a URL, answered with its status and whether it went
-  // through the app, or its error. Only Debug builds set STRAWVERSE_SELFTEST_ALLOWED (NodeJSPlugin.swift).
+  // CI only (VerificationUITests): the backend's own GET of a URL, answered with its status, whether it went
+  // through the app and how (via), or its error. A second argument is a stream Referer to store for the URL's host
+  // for this request only (memory only; removed afterwards). Only Debug builds set STRAWVERSE_SELFTEST_ALLOWED (NodeJSPlugin.swift).
   if (isIOS && process.env.STRAWVERSE_SELFTEST_ALLOWED === "1") {
     router.post("/api/cf-bypass/probe", async (req, res) => {
       try {
@@ -1411,12 +1413,20 @@ async function boot() {
         const domains = parts.map((_, i) => parts.slice(i).join("."));
         domains.forEach((domain) => delete global.proxyRefererCache?.[domain]);
         await dbRun(`DELETE FROM StreamReferer WHERE domain IN (${domains.map(() => "?").join(", ")})`, domains);
-        const response = await global.axios.get(url);
+        const referer = req.body.args?.[1];
+        if (referer) global.proxyRefererCache[domains[0]] = String(referer);
+        let response;
+        try {
+          response = await global.axios.get(url);
+        } finally {
+          if (referer) delete global.proxyRefererCache[domains[0]];
+        }
         res.json({
           ok: true,
           result: {
             status: response.status,
             native: response.strawverseNative === true,
+            via: response.strawverseVia,
           },
         });
       } catch (e) {
