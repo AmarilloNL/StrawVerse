@@ -155,6 +155,24 @@ final class VerificationUITests: XCTestCase {
         XCTAssertEqual(again?["error"] as? String, message)
     }
 
+    // A check that asks for more after its first step (cf-test-page.py /two-step): that step's cookie is one the site
+    // does not take yet, and the page it goes back to is still the challenge. The sheet stays until the site's own page
+    // loads, so the cookie the backend gets is the one the site takes, and the retried request gets the content.
+    func testWhenTheCheckTakesTwoStepsTheSheetWaitsForTheSite() throws {
+        let app = launchAndResetThePage()
+        XCTAssertEqual(post("/two-step"), 204, "the check page did not switch to two steps")
+        let request = Probe(backend, page + "/protected")
+        let sheet = app.navigationBars["Verification"]
+        let shown = sheet.waitForExistence(timeout: 60)
+        attachScreenshot(of: app, named: "verification-two-steps")
+        XCTAssertTrue(shown, "the challenge did not open the sheet")
+        XCTAssertTrue(waitUntilGone(sheet, timeout: 60), "the sheet did not close after the second step")
+        let answer = request.result(timeout: 60)
+        print("two-step check: status \(answer?["status"] ?? "none"), through the app \(answer?["native"] ?? "none")")
+        XCTAssertEqual(answer?["status"] as? Int, 200, "the request after the check did not get the content: \(answer?["error"] ?? "")")
+        XCTAssertEqual(answer?["native"] as? Bool, true)
+    }
+
     /// A fresh app (its backend forgets earlier checks) and a page that forgets the cf_clearance it set before.
     private func launchAndResetThePage() -> XCUIApplication {
         let app = XCUIApplication()
@@ -164,17 +182,22 @@ final class VerificationUITests: XCTestCase {
         XCTAssertTrue(discover.waitForExistence(timeout: 300), "the StrawVerse UI did not appear")
         // The GUI connects to the backend's events a second after it loads (nativeBridge.js)
         sleep(5)
-        var reset = URLRequest(url: URL(string: page + "/reset")!, timeoutInterval: 10)
-        reset.httpMethod = "POST"
+        XCTAssertEqual(post("/reset"), 204, "the check page did not reset")
+        return app
+    }
+
+    /// POST `path` to the check page; its status
+    private func post(_ path: String) -> Int {
+        var request = URLRequest(url: URL(string: page + path)!, timeoutInterval: 10)
+        request.httpMethod = "POST"
         let done = DispatchSemaphore(value: 0)
         var status = 0
-        URLSession.shared.dataTask(with: reset) { _, response, _ in
+        URLSession.shared.dataTask(with: request) { _, response, _ in
             status = (response as? HTTPURLResponse)?.statusCode ?? 0
             done.signal()
         }.resume()
         _ = done.wait(timeout: .now() + 15)
-        XCTAssertEqual(status, 204, "the check page did not reset")
-        return app
+        return status
     }
 
     /// How often the check page was asked for /, /page-script-ran and /challenge-ran since its reset

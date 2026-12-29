@@ -9,6 +9,9 @@
 # /always-403   the challenge page, whatever the request carries
 # The challenge page passes itself once loaded (its own script posts the form), as a non-interactive
 # check does; the app only shows it. POST /reset forgets every cf_clearance this page set, and the count below.
+# POST /two-step  from now on (until /reset) a check takes two steps, as a Cloudflare check that asks for more after
+#                 its first: the first pass sets a cf_clearance the site does not take yet and goes back to the page,
+#                 which is still the challenge (it passes itself again); the second sets the one it takes
 # For AppTests (BrowserFetch, the hidden browser page):
 # /bytes?status=N  bytes 0-255 with status N and a cf-mitigated header
 # /cookies         the Cookie header it got, as the body; sets browser_set=1
@@ -39,8 +42,10 @@ CHALLENGE = b"""<!doctype html><meta name="viewport" content="width=device-width
 <script>setTimeout(function () { document.forms[0].submit(); }, 1000);</script>"""
 PROTECTED = b"Protected content"
 
-# cf_clearance value -> {"agent": the user agent that passed the check, "scripts": the homepage's script ran since}
+# cf_clearance value -> {"agent": the user agent that passed the check, "scripts": the homepage's script ran since,
+# "full": the site takes it (two-step: only the second step's)}
 issued = {}
+two_step = {"on": False}
 hits = {"root": 0, "challenge_ran": 0, "page_script_ran": 0, "turnstile": 0}
 slow_root = {"ms": 0}
 lock = threading.Lock()
@@ -72,6 +77,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         entry = issued.get(token)
         return entry if entry and entry["agent"] == self.headers.get("User-Agent", "") else None
 
+    def clearance_taken(self):
+        """clearance(), when the site takes it"""
+        entry = self.clearance()
+        return entry if entry and entry["full"] else None
+
     def do_GET(self):
         url = urllib.parse.urlsplit(self.path)
         if url.path.startswith("/turnstile/"):
@@ -94,7 +104,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if url.path in ("/challenge-ran", "/page-script-ran"):
             with lock:
                 hits[url.path[1:].replace("-", "_")] += 1
-                entry = self.clearance()
+                entry = self.clearance_taken()
                 if entry and url.path == "/page-script-ran":
                     entry["scripts"] = True
             return self.answer(b"", content_type="text/javascript")
@@ -102,17 +112,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.challenge()
         if url.path == "/protected":
             with lock:
-                entry = self.clearance()
+                entry = self.clearance_taken()
                 passed = bool(entry and entry["scripts"])
             return self.answer(PROTECTED) if passed else self.challenge()
         with lock:
             if url.path == "/":
                 hits["root"] += 1
-            entry = self.clearance()
+            entry = self.clearance_taken()
             delay = slow_root["ms"] if url.path == "/" else 0
+            stepped = two_step["on"]
         time.sleep(delay / 1000)
         if entry:
             return self.answer(HOME)
+        if stepped:
+            return self.challenge()
         self.answer(PAGE, 403, headers=[("cf-mitigated", "challenge")])
 
     def do_POST(self):
@@ -123,6 +136,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 for name in hits:
                     hits[name] = 0
                 slow_root["ms"] = 0
+                two_step["on"] = False
+            return self.answer(b"", 204)
+        if url.path == "/two-step":
+            with lock:
+                two_step["on"] = True
             return self.answer(b"", 204)
         if url.path == "/slow-root":
             with lock:
@@ -130,11 +148,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(b"", 204)
         token = secrets.token_hex(16)
         with lock:
-            issued[token] = {"agent": self.headers.get("User-Agent", ""), "scripts": False}
-        self.answer(PASSED, cookies=[
+            stepped = two_step["on"]
+            # Two-step: the first pass's cookie is not taken; the pass made with it sets the one that is
+            full = not stepped or self.clearance() is not None
+            issued[token] = {"agent": self.headers.get("User-Agent", ""), "scripts": False, "full": full}
+        cookies = [
             f"cf_clearance={token}; Path=/; Max-Age=3600; HttpOnly",
             f"__cf_bm={secrets.token_hex(8)}; Path=/; Max-Age=3600; HttpOnly",
-        ])
+        ]
+        if stepped:
+            # Back to the page, as a check reloads it after it passed
+            return self.answer(b"", 303, cookies=cookies, headers=[("Location", "/")])
+        self.answer(PASSED, cookies=cookies)
 
     def log_message(self, *args):
         pass
