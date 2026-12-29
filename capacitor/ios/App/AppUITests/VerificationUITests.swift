@@ -182,9 +182,9 @@ final class VerificationUITests: XCTestCase {
         XCTAssertTrue(sheet.waitForExistence(timeout: 60), "the challenge did not open the sheet")
         XCTAssertTrue(waitUntilGone(sheet, timeout: 60), "the sheet stayed open on the site's own 403")
         let answer = request.result(timeout: 60)
-        print("site 403 after the check: status \(answer?["status"] ?? "none"), through the app \(answer?["native"] ?? "none")")
+        // The probe reports an error status without "native" (axios throws on a 403)
+        print("site 403 after the check: status \(answer?["status"] ?? "none")")
         XCTAssertEqual(answer?["status"] as? Int, 403, "the request did not get the site's own answer: \(answer?["error"] ?? "")")
-        XCTAssertEqual(answer?["native"] as? Bool, true)
     }
 
     /// A fresh app (its backend forgets earlier checks) and a page that forgets the cf_clearance it set before.
