@@ -18,7 +18,8 @@ final class VerificationViewController: UIViewController, WKNavigationDelegate, 
     private var webView: WKWebView!
     /// Set until the sheet answers, so it answers once
     private var onFinish: ((Result?) -> Void)?
-    /// The last page shown was the site's own, not a check (403/429/503 or cf-mitigated)
+    /// The last page shown was the site's own, not a check (Cloudflare marks its checks with cf-mitigated); the site's own
+    /// 403 or 429 counts, as the check is over and the request gets that answer
     private var onSitePage = false
 
     init(url: URL, referer: String?, userAgent: String?, onFinish: @escaping (Result?) -> Void) {
@@ -67,7 +68,7 @@ final class VerificationViewController: UIViewController, WKNavigationDelegate, 
         guard navigationResponse.isForMainFrame else { return .allow }
         let http = navigationResponse.response as? HTTPURLResponse
         let status = http?.statusCode ?? 0
-        onSitePage = ![403, 429, 503].contains(status) && http?.value(forHTTPHeaderField: "cf-mitigated") == nil
+        onSitePage = http?.value(forHTTPHeaderField: "cf-mitigated") == nil
         NSLog("[cf] sheet page: %@ %ld", onSitePage ? "site" : "check", status)
         // The site answered with the cookie: no need to wait for the rest of its page
         if onSitePage { checkForClearance() }
