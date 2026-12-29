@@ -207,14 +207,29 @@ final class BrowserFetch {
     }
 
     @MainActor private func ready(_ page: Page, origin: URL) async throws -> Page? {
+        page.waiters += 1
+        page.idle?.cancel()
+        let result: Result<Bool, Error>
         do {
-            if try await page.ready() { return page }
+            result = .success(try await page.ready())
+        } catch {
+            result = .failure(error)
+        }
+        page.waiters -= 1
+        switch result {
+        case .success(true):
+            return page
+        case .success(false):
             drop(page, origin: origin)
             return nil
-        } catch is CancellationError {
-            // This request only: the page goes on loading for the others
-            throw CancellationError()
-        } catch {
+        case .failure(let error as CancellationError):
+            // This request only: the page goes on loading for the others; with nobody left it goes idle, or is
+            // dropped when its load already ended as a challenge
+            if page.waiters == 0, page.running == 0 {
+                if page.isChallenged { drop(page, origin: origin) } else { scheduleIdle(page, origin: origin) }
+            }
+            throw error
+        case .failure(let error):
             drop(page, origin: origin)
             throw error
         }
@@ -224,7 +239,7 @@ final class BrowserFetch {
         let delay = UInt64(idleTimeout * 1_000_000_000)
         page.idle = Task { @MainActor [weak self, weak page] in
             try? await Task.sleep(nanoseconds: delay)
-            guard !Task.isCancelled, let self, let page, page.running == 0 else { return }
+            guard !Task.isCancelled, let self, let page, page.running == 0, page.waiters == 0 else { return }
             self.drop(page, origin: origin)
         }
     }
@@ -342,6 +357,8 @@ final class BrowserFetch {
         let view: WKWebView
         let origin: URL
         var running = 0
+        /// Requests waiting for the homepage load (BrowserFetch.ready)
+        var waiters = 0
         var idle: Task<Void, Never>?
         private weak var owner: BrowserFetch?
         private let timeout: TimeInterval
@@ -382,6 +399,7 @@ final class BrowserFetch {
         }
 
         var isLoaded: Bool { state == .loaded }
+        var isChallenged: Bool { state == .challenged }
 
         private func settle(_ next: State) {
             guard state == .loading else { return }
@@ -390,6 +408,8 @@ final class BrowserFetch {
             let done = waiting
             waiting = []
             done.forEach { $0(next == .failed ? .failure(Unavailable()) : .success(next == .loaded)) }
+            // A load that ended as a challenge or failed, with nobody waiting: a later request loads the homepage again
+            if next != .loaded, waiters == 0 { owner?.drop(self, origin: origin) }
         }
 
         /// Dropped: a request still waiting for the load goes through URLSession
