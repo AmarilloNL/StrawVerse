@@ -270,6 +270,13 @@ function applyDefaultPaths() {
 }
 
 function readOwnVersion() {
+  // iOS: this app's own package.json is what a release bumps; the backend's reads the repo root's, which lags
+  if (isIOS) {
+    try {
+      const pkg = require("./package.json");
+      if (pkg?.version) return pkg.version;
+    } catch (_) {}
+  }
   try {
     const {
       getCurrentAppVersion,
@@ -985,7 +992,7 @@ async function boot() {
 
   router.get("/api/version", (req, res) => {
     let version = process.env.STRAWVERSE_APP_VERSION;
-    try {
+    if (!isIOS) try {
       const {
         getCurrentAppVersion,
       } = require("../../../backend/utils/constants");
