@@ -41,7 +41,7 @@
 		5A1E0000000000000000003E /* Subtitles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E0000000000000000003C /* Subtitles.swift */; };
 		5A1E00000000000000000040 /* SubtitlesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E0000000000000000003F /* SubtitlesTests.swift */; };
 		5A1E0000000000000000003B /* VerificationUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E0000000000000000003A /* VerificationUITests.swift */; };
-		5A1E00000000000000000042 /* LayoutUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E00000000000000000041 /* LayoutUITests.swift */; };
+		5A1E00000000000000000045 /* LayoutUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E00000000000000000044 /* LayoutUITests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -100,7 +100,7 @@
 		5A1E0000000000000000003C /* Subtitles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Subtitles.swift; sourceTree = "<group>"; };
 		5A1E0000000000000000003F /* SubtitlesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubtitlesTests.swift; sourceTree = "<group>"; };
 		5A1E0000000000000000003A /* VerificationUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VerificationUITests.swift; sourceTree = "<group>"; };
-		5A1E00000000000000000041 /* LayoutUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayoutUITests.swift; sourceTree = "<group>"; };
+		5A1E00000000000000000044 /* LayoutUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayoutUITests.swift; sourceTree = "<group>"; };
 		5A1E00000000000000000031 /* Pods_AppTests.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_AppTests.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		5A1E00000000000000000033 /* Pods-AppTests.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-AppTests.debug.xcconfig"; path = "Pods/Target Support Files/Pods-AppTests/Pods-AppTests.debug.xcconfig"; sourceTree = "<group>"; };
 		5A1E00000000000000000034 /* Pods-AppTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-AppTests.release.xcconfig"; path = "Pods/Target Support Files/Pods-AppTests/Pods-AppTests.release.xcconfig"; sourceTree = "<group>"; };
@@ -218,7 +218,7 @@
 				5A1E0000000000000000001B /* SearchUITests.swift */,
 				5A1E0000000000000000002F /* PlayerUITests.swift */,
 				5A1E0000000000000000003A /* VerificationUITests.swift */,
-				5A1E00000000000000000041 /* LayoutUITests.swift */,
+				5A1E00000000000000000044 /* LayoutUITests.swift */,
 			);
 			path = AppUITests;
 			sourceTree = "<group>";
@@ -450,7 +450,7 @@
 				5A1E0000000000000000001C /* SearchUITests.swift in Sources */,
 				5A1E00000000000000000030 /* PlayerUITests.swift in Sources */,
 				5A1E0000000000000000003B /* VerificationUITests.swift in Sources */,
-				5A1E00000000000000000042 /* LayoutUITests.swift in Sources */,
+				5A1E00000000000000000045 /* LayoutUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
