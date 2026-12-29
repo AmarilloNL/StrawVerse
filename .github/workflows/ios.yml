@@ -648,6 +648,15 @@ jobs:
         run: |
           select=-only-testing:AppUITests/VerificationUITests
           case "$ONLY_TESTING" in "") ;; AppUITests/VerificationUITests*) select="-only-testing:$ONLY_TESTING" ;; *) echo "skipped: only_testing is $ONLY_TESTING"; exit 0 ;; esac
+          # The CI Debug build only: ATS lets the app ask for http://challenges.cloudflare.com (the runner's own test
+          # page, see /etc/hosts above), so only BrowserFetch's content rule keeps the homepage's Turnstile script out
+          app_plist=build/Build/Products/Debug-iphonesimulator/App.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Delete :NSAppTransportSecurity:NSExceptionDomains" "$app_plist" 2> /dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSExceptionDomains dict" \
+            -c "Add :NSAppTransportSecurity:NSExceptionDomains:challenges.cloudflare.com dict" \
+            -c "Add :NSAppTransportSecurity:NSExceptionDomains:challenges.cloudflare.com:NSExceptionAllowsInsecureHTTPLoads bool true" \
+            "$app_plist"
+          /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity" "$app_plist"
           python3 "$GITHUB_WORKSPACE/capacitor/ios/scripts/cf-test-page.py" 18547 &
           page_pid=$!
           trap 'kill "$page_pid" 2> /dev/null || true' EXIT
@@ -657,7 +666,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO "$select" -retry-tests-on-failure -test-iterations 3 \
             test-without-building > "$GITHUB_WORKSPACE/logs/xcodebuild-verificationtest.log" 2>&1 \
             && status=0 || status=$?
-          grep -E "Test Case|Executed|error:|\*\* TEST|check passed|check after Close|after the check|always-403|requests since the reset|slow after the check|stale clearance" "$GITHUB_WORKSPACE/logs/xcodebuild-verificationtest.log" \
+          grep -E "Test Case|Executed|error:|\*\* TEST|check passed|check after Close|after the check|always-403|requests since the reset|slow after the check|stale clearance|cross-origin referer after" "$GITHUB_WORKSPACE/logs/xcodebuild-verificationtest.log" \
             || tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild-verificationtest.log"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/VerificationUITests.xcresult" --output-path "$RUNNER_TEMP/verification-attachments" \
             && python3 -c '
@@ -687,6 +696,9 @@ jobs:
             || { echo "::error::the hidden browser page did not stop the homepage challenge"; exit 1; }
           grep -q 'browser request ended: cancelled' "$RUNNER_TEMP/cf-app-log.txt" \
             || { echo "::error::the app did not end the cancelled browser request"; exit 1; }
+          # Referer rule (c): the request with another site's Referer stayed on URLSession, for that reason
+          grep -q 'browser path: cross-origin referer' "$RUNNER_TEMP/cf-app-log.txt" \
+            || { echo "::error::no request with another site's Referer was kept off the hidden page"; exit 1; }
           grep -q 'hidden page: navigation cancelled' "$RUNNER_TEMP/cf-app-log.txt" \
             || { echo "::error::the hidden browser page did not cancel its navigation"; exit 1; }
           # After the check the page's own content comes from the hidden browser page (BrowserFetch)

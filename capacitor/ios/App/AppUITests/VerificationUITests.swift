@@ -77,6 +77,16 @@ final class VerificationUITests: XCTestCase {
               + "\(Int(Date().timeIntervalSince(started))) s")
         XCTAssertEqual(slow?["status"] as? Int, 200, "the slow request got no answer: \(slow?["error"] ?? "")")
         XCTAssertEqual(slow?["native"] as? Bool, false, "the slow request was not ended in the app")
+
+        // Referer rule (c): a request with another site's stored stream Referer can't come from the hidden page (a
+        // script sends only its own origin's), so it goes through URLSession with that Referer (the CI step checks the
+        // app's log for the reason)
+        let other = Probe(backend, page + "/bytes?status=200", referer: "https://megaplay.buzz/").result(timeout: 60)
+        print("cross-origin referer after the check: status \(other?["status"] ?? "none"), through the app "
+              + "\(other?["native"] ?? "none"), via \(other?["via"] ?? "none")")
+        XCTAssertEqual(other?["status"] as? Int, 200, "the request got no answer: \(other?["error"] ?? "")")
+        XCTAssertEqual(other?["native"] as? Bool, true)
+        XCTAssertEqual(other?["via"] as? String, "session", "a request with another site's Referer went through the hidden page")
     }
 
     // The site no longer takes the stored cf_clearance (as Cloudflare drops an old one): a fresh app's hidden page
@@ -238,11 +248,11 @@ private final class Probe {
     private let done = DispatchSemaphore(value: 0)
     private var answer: [String: Any]?
 
-    init(_ backend: String, _ url: String) {
+    init(_ backend: String, _ url: String, referer: String? = nil) {
         var request = URLRequest(url: URL(string: backend + "/api/cf-bypass/probe")!, timeoutInterval: 180)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONSerialization.data(withJSONObject: ["args": [url]])
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["args": [url] + (referer.map { [$0] } ?? [])])
         URLSession.shared.dataTask(with: request) { [self] data, _, _ in
             answer = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any])?["result"] as? [String: Any]
             done.signal()

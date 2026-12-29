@@ -467,6 +467,46 @@ final class BrowserFetchTests: XCTestCase {
         XCTAssertEqual(hits["root"], 2, "the homepage was not loaded again after forget")
     }
 
+    // The only request for a slow homepage is cancelled: the page still loads, then goes idle and is dropped, as a
+    // page whose requests ended does
+    func testAPageWhoseOnlyRequestEndedWhileItLoadedGoesIdle() async throws {
+        try await post("/slow-root?ms=2000")
+        let browser = BrowserFetch(idleTimeout: 2)
+        let requests = NativeRequests(cookies: .webView, userAgent: { "UA" }, browser: browser)
+        let request = Task { try await requests.send(id: "1", ["url": page + "/bytes", "headers": ["User-Agent": "Test UA"]]) }
+        try await Task.sleep(nanoseconds: 500_000_000)
+        requests.cancel(["1"])
+        _ = try? await request.value
+        let loading = await browser.view(for: URL(string: page + "/")!)
+        XCTAssertNotNil(loading, "the cancel dropped the loading page")
+        // 2 s load, then 2 s idle
+        try await Task.sleep(nanoseconds: 6_000_000_000)
+        let view = await browser.view(for: URL(string: page + "/")!)
+        XCTAssertNil(view, "the page outlived its idle time with nobody using it")
+    }
+
+    // A homepage load that ends as a challenge with nobody waiting drops its page: a later request loads the homepage
+    // again rather than getting the old answer
+    func testAChallengedPageWithNobodyWaitingIsDropped() async throws {
+        await setCookie("cf_clearance", "stale")
+        try await post("/slow-root?ms=1500")
+        let browser = BrowserFetch()
+        let requests = NativeRequests(cookies: .webView, userAgent: { "UA" }, browser: browser)
+        let options: [AnyHashable: Any] = ["url": page + "/bytes", "headers": ["User-Agent": "Test UA"]]
+        let request = Task { try await requests.send(id: "1", options) }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        requests.cancel(["1"])
+        _ = try? await request.value
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        let view = await browser.view(for: URL(string: page + "/")!)
+        XCTAssertNil(view, "the challenged page was kept with nobody waiting")
+        try await post("/slow-root?ms=0")
+        let answer = try await requests.send(id: "2", options)
+        XCTAssertEqual(answer["status"] as? Int, 403)
+        let hits = try await stats()
+        XCTAssertEqual(hits["root"], 2, "the later request did not load the homepage again")
+    }
+
     // A cf_clearance the site no longer takes: the homepage answers with a challenge, which the hidden page stops before
     // it runs; the request answers as a challenge (for the user's sheet), and the page is dropped
     func testHiddenPageStopsAChallengeBeforeItRuns() async throws {
