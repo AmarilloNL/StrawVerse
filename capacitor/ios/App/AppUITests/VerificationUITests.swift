@@ -173,6 +173,20 @@ final class VerificationUITests: XCTestCase {
         XCTAssertEqual(answer?["native"] as? Bool, true)
     }
 
+    // A site that answers the reloaded page with its own 403 once the check passed (cf-test-page.py /embed): that is
+    // not a check, so the sheet closes by itself with the cookie, and the request gets the site's own answer.
+    func testWhenTheSiteRefusesThePageAfterTheCheckTheSheetStillCloses() throws {
+        let app = launchAndResetThePage()
+        let request = Probe(backend, page + "/embed")
+        let sheet = app.navigationBars["Verification"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 60), "the challenge did not open the sheet")
+        XCTAssertTrue(waitUntilGone(sheet, timeout: 60), "the sheet stayed open on the site's own 403")
+        let answer = request.result(timeout: 60)
+        print("site 403 after the check: status \(answer?["status"] ?? "none"), through the app \(answer?["native"] ?? "none")")
+        XCTAssertEqual(answer?["status"] as? Int, 403, "the request did not get the site's own answer: \(answer?["error"] ?? "")")
+        XCTAssertEqual(answer?["native"] as? Bool, true)
+    }
+
     /// A fresh app (its backend forgets earlier checks) and a page that forgets the cf_clearance it set before.
     private func launchAndResetThePage() -> XCUIApplication {
         let app = XCUIApplication()

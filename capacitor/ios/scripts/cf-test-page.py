@@ -7,6 +7,9 @@
 #               that passed the check, and the homepage's script ran since that cookie was set (Cloudflare wants
 #               its page scripts to have run)
 # /always-403   the challenge page, whatever the request carries
+# /embed        without a cf_clearance the site takes: the challenge page; with it: the site's own 403 (no
+#               cf-mitigated), as an embed host that refuses the page once the check reloaded it without its Referer.
+#               A pass from it goes back to it.
 # The challenge page passes itself once loaded (its own script posts the form), as a non-interactive
 # check does; the app only shows it. POST /reset forgets every cf_clearance this page set, and the count below.
 # POST /two-step  from now on (until /reset) a check takes two steps, as a Cloudflare check that asks for more after
@@ -41,6 +44,7 @@ CHALLENGE = b"""<!doctype html><meta name="viewport" content="width=device-width
 <title>Just a moment...</title><p>Checking your browser</p><form method="post" action="/pass"></form>
 <script>setTimeout(function () { document.forms[0].submit(); }, 1000);</script>"""
 PROTECTED = b"Protected content"
+EMBED_ONLY = b"Embed only"
 
 # cf_clearance value -> {"agent": the user agent that passed the check, "scripts": the homepage's script ran since,
 # "full": the site takes it (two-step: only the second step's)}
@@ -110,6 +114,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(b"", content_type="text/javascript")
         if url.path == "/always-403":
             return self.challenge()
+        if url.path == "/embed":
+            with lock:
+                entry = self.clearance_taken()
+            return self.answer(EMBED_ONLY, 403, content_type="text/plain") if entry else self.challenge()
         if url.path == "/protected":
             with lock:
                 entry = self.clearance_taken()
@@ -159,6 +167,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if stepped:
             # Back to the page, as a check reloads it after it passed
             return self.answer(b"", 303, cookies=cookies, headers=[("Location", "/")])
+        if urllib.parse.urlsplit(self.headers.get("Referer", "")).path == "/embed":
+            return self.answer(b"", 303, cookies=cookies, headers=[("Location", "/embed")])
         self.answer(PASSED, cookies=cookies)
 
     def log_message(self, *args):
