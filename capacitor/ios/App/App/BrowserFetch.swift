@@ -127,8 +127,9 @@ final class BrowserFetch {
     @MainActor private func abort(_ id: String, origin: URL, why: String?) {
         guard let page = pages[origin.absoluteString], page.isLoaded else { return }
         let reason: Any = why ?? NSNull()
-        page.view.callAsyncJavaScript("globalThis.__strawverseAborts?.[id]?.abort(why);", arguments: ["id": id, "why": reason],
-                                      in: nil, in: .defaultClient, completionHandler: nil)
+        // The Objective-C method (in WebKit.framework): the Swift overlay's form links libswiftWebKit, which iOS 15-18 lack
+        page.view.__callAsyncJavaScript("globalThis.__strawverseAborts?.[id]?.abort(why);", arguments: ["id": id, "why": reason],
+                                        inFrame: nil, in: .defaultClient, completionHandler: nil)
     }
 
     @MainActor private func send(_ url: URL, origin: URL, id: String, method: String, headers: [String: String],
@@ -167,8 +168,10 @@ final class BrowserFetch {
         let view = page.view
         // Ends with fetch's timeout or cancel even if the page never answers
         let value: [String: Any] = try await Self.cancellable { done in
-            view.callAsyncJavaScript(Self.script, arguments: arguments, in: nil, in: .defaultClient) { result in
-                done(result.map { $0 as? [String: Any] ?? [:] })
+            // Objective-C method, as in abort(_:origin:why:)
+            view.__callAsyncJavaScript(Self.script, arguments: arguments, inFrame: nil, in: .defaultClient) { value, error in
+                if let error { return done(.failure(error)) }
+                done(.success(value as? [String: Any] ?? [:]))
             }
         }
         switch value["error"] as? String {
