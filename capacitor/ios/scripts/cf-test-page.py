@@ -15,8 +15,9 @@
 # /slow?ms=N       answers after N ms
 # /stats           {"root", "challenge_ran", "page_script_ran", "turnstile": how often each was asked for}
 # POST /slow-root?ms=N  / answers after N ms from now on (0: at once; /reset too)
-# Any request for the host challenges.cloudflare.com (which ios.yml points at 127.0.0.1, never at Cloudflare) counts
-# as "turnstile": the homepage asks for a Turnstile script there, which the hidden browser page must block.
+# /turnstile/...  a stand-in for challenges.cloudflare.com's Turnstile script, counted as "turnstile": the homepage asks
+#                  for it on localhost, which a Debug build's hidden browser page blocks with the same kind of rule as
+#                  challenges.cloudflare.com (BrowserFetch.blockedURLs). The real host is never asked for.
 import http.cookies
 import http.server
 import json
@@ -31,7 +32,7 @@ PAGE = b"""<!doctype html><meta name="viewport" content="width=device-width">
 <script src="/challenge-ran"></script>"""
 HOME = ("""<!doctype html><meta name="viewport" content="width=device-width"><title>Home</title><p>Home</p>
 <script src="/page-script-ran"></script>
-<script src="http://challenges.cloudflare.com:%s/turnstile/v0/api.js"></script>""" % sys.argv[1]).encode()
+<script src="http://localhost:%s/turnstile/v0/api.js"></script>""" % sys.argv[1]).encode()
 PASSED = b"""<!doctype html><meta name="viewport" content="width=device-width"><title>Passed</title><p>Passed</p>"""
 CHALLENGE = b"""<!doctype html><meta name="viewport" content="width=device-width">
 <title>Just a moment...</title><p>Checking your browser</p><form method="post" action="/pass"></form>
@@ -72,11 +73,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return entry if entry and entry["agent"] == self.headers.get("User-Agent", "") else None
 
     def do_GET(self):
-        if self.headers.get("Host", "").split(":")[0].lower() == "challenges.cloudflare.com":
+        url = urllib.parse.urlsplit(self.path)
+        if url.path.startswith("/turnstile/"):
             with lock:
                 hits["turnstile"] += 1
             return self.answer(b"", content_type="text/javascript")
-        url = urllib.parse.urlsplit(self.path)
         query = dict(urllib.parse.parse_qsl(url.query))
         if url.path == "/bytes":
             return self.answer(bytes(range(256)), int(query.get("status", "200")),

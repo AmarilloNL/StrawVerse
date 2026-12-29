@@ -120,16 +120,6 @@ jobs:
             || { tail -n 200 "$GITHUB_WORKSPACE/logs/xcodebuild.log"; exit 1; }
           tail -n 5 "$GITHUB_WORKSPACE/logs/xcodebuild.log"
 
-      # challenges.cloudflare.com goes to the runner's own test page, never to Cloudflare: the hidden browser page must
-      # block it (BrowserFetch's rule list), and cf-test-page.py counts any request for it that gets through.
-      - name: Point challenges.cloudflare.com at the runner
-        run: |
-          echo "127.0.0.1 challenges.cloudflare.com" | sudo tee -a /etc/hosts > /dev/null
-          sudo dscacheutil -flushcache
-          sudo killall -HUP mDNSResponder || true
-          python3 -c 'import socket, sys; a = socket.gethostbyname("challenges.cloudflare.com"); print("challenges.cloudflare.com ->", a); sys.exit(0 if a == "127.0.0.1" else 1)' \
-            || { echo "::error::challenges.cloudflare.com does not point at 127.0.0.1"; exit 1; }
-
       # AppTests is a standalone bundle (no host app): Bridge.swift is compiled into it. BrowserFetchTests use the
       # stand-in check page (capacitor/ios/scripts/cf-test-page.py) on 127.0.0.1, never a real site.
       - name: Unit tests (AppTests)
@@ -648,15 +638,6 @@ jobs:
         run: |
           select=-only-testing:AppUITests/VerificationUITests
           case "$ONLY_TESTING" in "") ;; AppUITests/VerificationUITests*) select="-only-testing:$ONLY_TESTING" ;; *) echo "skipped: only_testing is $ONLY_TESTING"; exit 0 ;; esac
-          # The CI Debug build only: ATS lets the app ask for http://challenges.cloudflare.com (the runner's own test
-          # page, see /etc/hosts above), so only BrowserFetch's content rule keeps the homepage's Turnstile script out
-          app_plist=build/Build/Products/Debug-iphonesimulator/App.app/Info.plist
-          /usr/libexec/PlistBuddy -c "Delete :NSAppTransportSecurity:NSExceptionDomains" "$app_plist" 2> /dev/null || true
-          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSExceptionDomains dict" \
-            -c "Add :NSAppTransportSecurity:NSExceptionDomains:challenges.cloudflare.com dict" \
-            -c "Add :NSAppTransportSecurity:NSExceptionDomains:challenges.cloudflare.com:NSExceptionAllowsInsecureHTTPLoads bool true" \
-            "$app_plist"
-          /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity" "$app_plist"
           python3 "$GITHUB_WORKSPACE/capacitor/ios/scripts/cf-test-page.py" 18547 &
           page_pid=$!
           trap 'kill "$page_pid" 2> /dev/null || true' EXIT
