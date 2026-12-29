@@ -175,7 +175,8 @@ final class VerificationUITests: XCTestCase {
 
     // A site that answers the reloaded page with its own 403 once the check passed (cf-test-page.py /embed): that is
     // not a check, so the sheet closes by itself with the cookie, and the request gets the site's own answer.
-    func testWhenTheSiteRefusesThePageAfterTheCheckTheSheetStillCloses() throws {
+    // Its name sorts it before the tests whose app.log lines ios.yml checks: the app keeps only its last two launches' logs.
+    func testWhenTheCheckPassesButTheSiteRefusesThePageTheSheetStillCloses() throws {
         let app = launchAndResetThePage()
         let request = Probe(backend, page + "/embed")
         let sheet = app.navigationBars["Verification"]
