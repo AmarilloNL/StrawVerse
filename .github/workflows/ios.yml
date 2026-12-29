@@ -741,6 +741,8 @@ jobs:
             [ "$debug_hook" -ge 1 ] || { echo "::error::The Debug app does not contain $hook"; failed=1; }
             [ "$release_hook" = 0 ] || { echo "::error::The Release app contains $hook"; failed=1; }
           done
+          # iOS 15 must be able to load every Swift dylib the app links (libswiftWebKit: iOS 26 and later only)
+          bash ../scripts/check-swift-dylibs.sh "$app" || failed=1
           exit $failed
 
       - name: Upload the IPA

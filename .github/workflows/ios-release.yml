@@ -120,6 +120,8 @@ jobs:
             echo "$flag in the Release binary: $hits"
             [ "$hits" = 0 ] || { echo "::error::The Release app contains $flag"; failed=1; }
           done
+          # iOS 15 must be able to load every Swift dylib the app links (libswiftWebKit: iOS 26 and later only)
+          bash capacitor/ios/scripts/check-swift-dylibs.sh "$app" || failed=1
           exit $failed
 
       - name: AltStore source
