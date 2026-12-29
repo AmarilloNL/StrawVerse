@@ -397,6 +397,14 @@ final class BrowserFetch {
         }
 
         func start() {
+            let store = view.configuration.websiteDataStore.httpCookieStore
+            let host = origin.host ?? ""
+            Task { @MainActor in
+                let clearance = await store.allCookies().contains {
+                    $0.name == "cf_clearance" && VerificationViewController.matches($0, host: host)
+                }
+                NSLog("[cf] hidden page: loading, clearance in store: %@", clearance ? "yes" : "no")
+            }
             navigation = view.load(URLRequest(url: origin, timeoutInterval: timeout))
             let nanoseconds = UInt64(timeout * 1_000_000_000)
             timer = Task { @MainActor [weak self] in
@@ -464,6 +472,9 @@ final class BrowserFetch {
             let http = navigationResponse.response as? HTTPURLResponse
             let challenge = [403, 429, 503].contains(http?.statusCode ?? 0)
                 || http?.value(forHTTPHeaderField: "cf-mitigated") != nil || Self.isChallenge(navigationResponse.response.url)
+            if navigationResponse.isForMainFrame, state == .loading {
+                NSLog("[cf] hidden page: homepage %ld, challenge: %@", http?.statusCode ?? 0, challenge ? "yes" : "no")
+            }
             guard challenge else { return .allow }
             if navigationResponse.isForMainFrame, state == .loading {
                 NSLog("[cf] hidden page: challenge stopped")

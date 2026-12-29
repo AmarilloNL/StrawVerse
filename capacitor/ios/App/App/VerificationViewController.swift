@@ -3,7 +3,8 @@ import WebKit
 
 /// The Cloudflare check, shown to the user as it is: a full-screen web view of the page with a Close button,
 /// as Android's dialog (CloudflareBypassPlugin.java). The user passes the check; nothing on the page is clicked,
-/// filled in or scripted by the app. A new cf_clearance for the page's host closes it with that host's cookies.
+/// filled in or scripted by the app. A new cf_clearance for the page's host closes it with that host's cookies, once the
+/// site's own page loaded with it: a check that asks for more after its first step stays on screen for the user.
 final class VerificationViewController: UIViewController, WKNavigationDelegate, WKHTTPCookieStoreObserver {
     struct Result {
         let cookies: String
@@ -17,6 +18,8 @@ final class VerificationViewController: UIViewController, WKNavigationDelegate, 
     private var webView: WKWebView!
     /// Set until the sheet answers, so it answers once
     private var onFinish: ((Result?) -> Void)?
+    /// The last page shown was the site's own, not a check (403/429/503 or cf-mitigated)
+    private var onSitePage = false
 
     init(url: URL, referer: String?, userAgent: String?, onFinish: @escaping (Result?) -> Void) {
         self.url = url
@@ -59,6 +62,18 @@ final class VerificationViewController: UIViewController, WKNavigationDelegate, 
         Task { @MainActor [weak self] in self?.checkForClearance() }
     }
 
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async
+        -> WKNavigationResponsePolicy {
+        guard navigationResponse.isForMainFrame else { return .allow }
+        let http = navigationResponse.response as? HTTPURLResponse
+        let status = http?.statusCode ?? 0
+        onSitePage = ![403, 429, 503].contains(status) && http?.value(forHTTPHeaderField: "cf-mitigated") == nil
+        NSLog("[cf] sheet page: %@ %ld", onSitePage ? "site" : "check", status)
+        // The site answered with the cookie: no need to wait for the rest of its page
+        if onSitePage { checkForClearance() }
+        return .allow
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         checkForClearance()
     }
@@ -71,7 +86,7 @@ final class VerificationViewController: UIViewController, WKNavigationDelegate, 
         let store = webView.configuration.websiteDataStore.httpCookieStore
         Task { @MainActor [weak self] in
             let cookies = await store.allCookies()
-            guard let self, self.onFinish != nil,
+            guard let self, self.onFinish != nil, self.onSitePage,
                   cookies.contains(where: { $0.name == "cf_clearance" && Self.matches($0, host: self.host) }) else { return }
             self.finish(Result(cookies: Self.cookieString(cookies, host: self.host), userAgent: self.effectiveUserAgent))
         }
