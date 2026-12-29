@@ -36,7 +36,7 @@ The first time you install a sideloaded app, turn on **Settings > Privacy & Secu
 
 ## Option 2: SideStore
 
-SideStore signs and refreshes apps on the device itself, without a computer after the first setup.
+SideStore signs and refreshes apps on the device itself, without a computer after the first setup. For a step-by-step walkthrough, with a Shortcuts automation that renews your apps every day, see the [SideStore guide](ios-sidestore-guide.md).
 
 1. Set up SideStore with its [installation guide](https://docs.sidestore.io/) (this needs a computer once, for the pairing file).
 2. In SideStore, open **Sources**, tap **+** and add the same source URL as above, then install StrawVerse from it. Or tap **+** in **My Apps** and pick the downloaded `.ipa`.
