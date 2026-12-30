@@ -200,6 +200,14 @@ html.ios .card-top-actions > :first-child:not(:last-child) {
   --b-right: 0px;
 }
 
+/* The glass content's side padding (!px-2, CatalogGrid) is wider than the circle, so it spilled out of the box. A
+   utility's !important is beaten only from an earlier layer. */
+@layer base {
+  html.ios .card-top-actions .card-tag-btn > .liqui-glass__content {
+    padding-inline: 0 !important;
+  }
+}
+
 html.ios .card-top-actions .card-tag-btn.is-tagged {
   box-shadow: inset 0 0 0 1px rgba(167, 139, 250, 0.6);
 }
